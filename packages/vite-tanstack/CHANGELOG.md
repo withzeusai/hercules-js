@@ -1,5 +1,11 @@
 # @usehercules/vite-tanstack
 
+## 1.1.0
+
+### Minor Changes
+
+- [#277](https://github.com/withzeusai/hercules-js/pull/277) [`7320b41`](https://github.com/withzeusai/hercules-js/commit/7320b4134ce5aff1a0dac0cf8c0eca0645bc0e9d) Thanks [@grant0417](https://github.com/grant0417)! - Support apps on Olympus. `olympusDir` maps `@/olympus` to the app's Olympus functions in both the Vite and Vitest configs, and adds an `olympus` Vitest project that runs them on a local `olympus-server`. The `@usehercules/olympus` client entries are bundled up front when the app declares the package, and `@usehercules/auth-tanstack/convex` only when the app declares `convex`.
+
 ## 1.0.6
 
 ### Patch Changes
