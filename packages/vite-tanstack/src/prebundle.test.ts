@@ -6,6 +6,7 @@ import { BUILD_TOOL_PACKAGES, packageNameOf, sourceEntries } from "@usehercules/
 import { appRoot, declare, install, lib } from "@usehercules/vite-common/testing";
 import {
   PREBUNDLED_ENTRIES,
+  PREBUNDLED_ENTRY_NEEDS,
   PREBUNDLED_EXPORT_MAPS,
   dependenciesToPrebundle,
   prebundleDependencies,
@@ -51,7 +52,10 @@ describe("dependenciesToPrebundle", () => {
 
 describe("prebundleDependencies", () => {
   const templateDependencies = Object.fromEntries(
-    PREBUNDLED_ENTRIES.map((entry) => [packageNameOf(entry), "*"]),
+    [...PREBUNDLED_ENTRIES, ...Object.values(PREBUNDLED_ENTRY_NEEDS)].map((entry) => [
+      packageNameOf(entry),
+      "*",
+    ]),
   );
 
   it("runs only on the dev server, after the framework plugins", () => {
@@ -65,6 +69,35 @@ describe("prebundleDependencies", () => {
     const result = configEnvironment(prebundleDependencies(options(root)), "client");
     expect(result?.optimizeDeps?.include).toEqual(["papaparse", ...PREBUNDLED_ENTRIES]);
     expect(result?.optimizeDeps?.entries).toBeUndefined();
+  });
+
+  it("leaves out an entry that imports a backend the app does not declare", () => {
+    const olympusApp = {
+      "@usehercules/auth-tanstack": "*",
+      "@usehercules/olympus": "*",
+      "@tanstack/react-query": "*",
+    };
+    const onOlympus = configEnvironment(
+      prebundleDependencies(options(appRoot(olympusApp))),
+      "client",
+    );
+    expect(onOlympus?.optimizeDeps?.include).toEqual([
+      "@usehercules/auth-tanstack/client",
+      "@usehercules/olympus/client",
+      "@usehercules/olympus/react",
+      "@usehercules/olympus/react-query",
+      "@usehercules/olympus/server",
+    ]);
+
+    const withoutQuery = configEnvironment(
+      prebundleDependencies(options(appRoot({ "@usehercules/olympus": "*" }))),
+      "client",
+    );
+    expect(withoutQuery?.optimizeDeps?.include).toEqual([
+      "@usehercules/olympus/client",
+      "@usehercules/olympus/react",
+      "@usehercules/olympus/server",
+    ]);
   });
 
   it("adds the server entries and a source scan in the Worker", () => {
