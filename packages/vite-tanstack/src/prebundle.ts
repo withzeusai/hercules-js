@@ -28,7 +28,7 @@ export const PREBUNDLED_ENTRIES: readonly string[] = [
   "@usehercules/olympus/client",
   "@usehercules/olympus/react",
   "@usehercules/olympus/react-query",
-  // The generated `backend/.olympus/api.ts`, which pages import, imports it.
+  // The generated `olympus/_generated/api.ts`, which pages import, imports it.
   "@usehercules/olympus/server",
   "@hookform/resolvers/zod",
   "motion/react",

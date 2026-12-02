@@ -126,10 +126,10 @@ export interface HerculesTanStackConfigOptions {
 
   /**
    * Olympus functions directory, relative to the Vite root. Mapped to
-   * `@/backend`. For apps on Olympus, which also pass `convexDir: false`.
+   * `@/olympus`. For apps on Olympus, which also pass `convexDir: false`.
    * @default false
    */
-  backendDir?: string | false;
+  olympusDir?: string | false;
 
   /** Options forwarded to `@vitejs/plugin-react`. */
   react?: ReactPluginOptions;
@@ -174,7 +174,7 @@ const OPTION_KEYS: ReadonlySet<string> = new Set<keyof HerculesTanStackConfigOpt
   "holdPagesDuringReload",
   "srcDir",
   "convexDir",
-  "backendDir",
+  "olympusDir",
   "react",
   "tanstackStart",
   "cloudflare",
@@ -289,13 +289,13 @@ export function herculesBaseConfig(
   { sandbox = onHerculesDevMachine() }: { sandbox?: boolean } = {},
 ): UserConfig {
   const root = rootOf(options);
-  const { srcDir = "src", convexDir = "convex", backendDir = false } = options;
+  const { srcDir = "src", convexDir = "convex", olympusDir = false } = options;
 
   return {
     resolve: {
-      alias: herculesAliases({ root, srcDir, convexDir, backendDir }),
+      alias: herculesAliases({ root, srcDir, convexDir, olympusDir }),
       // Any other `paths` in tsconfig.json resolve too. Vite 7 ignores this;
-      // the aliases above cover `@`, `@/convex` and `@/backend` on both.
+      // the aliases above cover `@`, `@/convex` and `@/olympus` on both.
       tsconfigPaths: true,
       dedupe: [...DEDUPE],
     },

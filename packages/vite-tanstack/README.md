@@ -47,7 +47,7 @@ Plugins, in order:
 
 Base config:
 
-- `@` maps to `src/` and `@/convex` maps to `convex/` (or, with `backendDir`, `@/backend` to an Olympus app's functions), matching the `paths` block in the app's `tsconfig.json`. On Vite 8, `resolve.tsconfigPaths` is on as well, so any other `paths` the app adds resolve too.
+- `@` maps to `src/` and `@/convex` maps to `convex/` (or, with `olympusDir`, `@/olympus` to an Olympus app's functions), matching the `paths` block in the app's `tsconfig.json`. On Vite 8, `resolve.tsconfigPaths` is on as well, so any other `paths` the app adds resolve too.
 - React, React DOM, TanStack Query and TanStack Router are deduped so only one copy ever loads.
 - Every runtime dependency in the app's `package.json` is pre-bundled in both the browser and the `ssr` environment when the dev server starts, so Vite does not discover a package mid-session. A mid-session discovery re-bundles the dependencies: in the browser, modules still requested with the old version hash fail with 504 "Outdated Optimize Dep" (a lazily loaded route shows "Failed to fetch dynamically imported module") and the page reloads; in the Worker it can load a second React copy and break SSR until a restart. Packages that cannot be bundled are skipped: CSS-only and types-only packages, packages that load a native addon, React (already included), and anything another plugin excludes, such as TanStack Start and Router.
 - Subpath entries of the template packages (`PREBUNDLED_ENTRIES`, such as `convex/react`, `motion/react` and `@shadcn/react/message-scroller`) are added when the app declares the package, and the `ssr` environment also scans every file under `src` for imports rather than only the server entries.
@@ -92,7 +92,7 @@ export default defineConfig({
 | `vite`                  |            | Vite options merged over the generated config. Anything set here wins.                                                               |
 | `srcDir`                | `"src"`    | Application source directory, mapped to `@`.                                                                                         |
 | `convexDir`             | `"convex"` | Convex functions directory, mapped to `@/convex`. `false` for apps without Convex.                                                   |
-| `backendDir`            | `false`    | Olympus functions directory, mapped to `@/backend`. For apps on Olympus, with `convexDir: false`.                                    |
+| `olympusDir`            | `false`    | Olympus functions directory, mapped to `@/olympus`. For apps on Olympus, with `convexDir: false`.                                    |
 | `react`                 |            | Options for `@vitejs/plugin-react`.                                                                                                  |
 | `tanstackStart`         |            | Options for `tanstackStart()`.                                                                                                       |
 | `cloudflare`            |            | Options for `@cloudflare/vite-plugin`. `false` builds without it.                                                                    |
@@ -107,7 +107,7 @@ Optional peers that are not installed are skipped with a warning, unless you con
 The same aliases and `tsconfigPaths` as the Vite config, `passWithNoTests`, `restoreMocks`, and two projects:
 
 - `convex`: `convex/**/*.test.{ts,js}` in the `edge-runtime` environment, for backend functions run through `convex-test`. Needs `@edge-runtime/vm` in the app.
-- `backend`, for an app on Olympus (`backendDir: "backend"`, with `convexDir: false` to drop the `convex` project): `backend/**/*.test.{ts,js}` in the `node` environment, for backend functions run on a local `olympus-server` through `@usehercules/olympus/test`, whose global setup starts one for the run. Needs `@usehercules/olympus-server` in the app.
+- `olympus`, for an app on Olympus (`olympusDir: "olympus"`, with `convexDir: false` to drop the `convex` project): `olympus/**/*.test.{ts,js}` in the `node` environment, for backend functions run on a local `olympus-server` through `@usehercules/olympus/test`, whose global setup starts one for the run. Needs `@usehercules/olympus-server` in the app.
 - `frontend`: `src/**/*.test.{ts,tsx}` in `jsdom` with `@vitejs/plugin-react`, for components and logic through Testing Library. Needs `jsdom` in the app. `src/vitest.setup.ts` is used as a setup file when it exists.
 
 Each project takes `include`, `environment`, `setupFiles` and `globalSetup`, or `false` to drop it. `vitest` merges arbitrary Vitest options over the result.

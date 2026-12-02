@@ -47,20 +47,20 @@ export interface HerculesVitestOptions {
   convex?: HerculesVitestProjectOptions | false;
 
   /**
-   * Olympus functions directory, relative to the root. Mapped to `@/backend`,
-   * and adds the `backend` project. For apps on Olympus, which also pass
+   * Olympus functions directory, relative to the root. Mapped to `@/olympus`,
+   * and adds the `olympus` project. For apps on Olympus, which also pass
    * `convexDir: false`.
    * @default false
    */
-  backendDir?: string | false;
+  olympusDir?: string | false;
 
   /**
-   * The `backend` project, for apps with a `backendDir`: backend functions run
+   * The `olympus` project, for apps with an `olympusDir`: backend functions run
    * on a local `olympus-server` through `@usehercules/olympus/test`, which
    * starts one for the run. Requires `@usehercules/olympus-server` in the app.
    * Pass `false` to skip it.
    */
-  backend?: HerculesVitestProjectOptions | false;
+  olympus?: HerculesVitestProjectOptions | false;
 
   /**
    * The `frontend` project: React components and logic run in jsdom through
@@ -87,7 +87,7 @@ export interface HerculesVitestOptions {
  */
 export function defineVitestConfig(options: HerculesVitestOptions = {}): UserConfig {
   const root = path.resolve(options.root ?? process.cwd());
-  const { srcDir = "src", convexDir = "convex", backendDir = false } = options;
+  const { srcDir = "src", convexDir = "convex", olympusDir = false } = options;
 
   const projects: TestProjectConfiguration[] = [];
 
@@ -104,16 +104,16 @@ export function defineVitestConfig(options: HerculesVitestOptions = {}): UserCon
     });
   }
 
-  if (backendDir !== false && options.backend !== false) {
-    const backend = options.backend ?? {};
+  if (olympusDir !== false && options.olympus !== false) {
+    const olympus = options.olympus ?? {};
     projects.push({
       extends: true,
       test: {
-        name: "backend",
-        environment: backend.environment ?? "node",
-        include: backend.include ?? [`${backendDir}/**/*.test.{ts,js}`],
-        globalSetup: backend.globalSetup ?? ["@usehercules/olympus/test/setup"],
-        ...(backend.setupFiles ? { setupFiles: backend.setupFiles } : {}),
+        name: "olympus",
+        environment: olympus.environment ?? "node",
+        include: olympus.include ?? [`${olympusDir}/**/*.test.{ts,js}`],
+        globalSetup: olympus.globalSetup ?? ["@usehercules/olympus/test/setup"],
+        ...(olympus.setupFiles ? { setupFiles: olympus.setupFiles } : {}),
       },
     });
   }
@@ -138,7 +138,7 @@ export function defineVitestConfig(options: HerculesVitestOptions = {}): UserCon
 
   const base: UserConfig = {
     resolve: {
-      alias: herculesAliases({ root, srcDir, convexDir, backendDir }),
+      alias: herculesAliases({ root, srcDir, convexDir, olympusDir }),
       // Any other `paths` in tsconfig.json resolve too, as in the Vite config.
       tsconfigPaths: true,
     },

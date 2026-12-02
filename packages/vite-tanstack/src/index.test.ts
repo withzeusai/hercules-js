@@ -62,14 +62,14 @@ describe("herculesBaseConfig", () => {
     expect(alias[0]?.replacement).toBe(path.resolve("/app/app"));
   });
 
-  it("maps @/backend before @ for an app on Olympus", () => {
+  it("maps @/olympus before @ for an app on Olympus", () => {
     const config = herculesBaseConfig(
-      { vite: { root: "/app" }, convexDir: false, backendDir: "backend" },
+      { vite: { root: "/app" }, convexDir: false, olympusDir: "olympus" },
       { sandbox: false },
     );
     const alias = aliasEntries(config.resolve?.alias);
-    expect(alias.map((a) => a.find)).toEqual(["@/backend", "@"]);
-    expect(alias[0]?.replacement).toBe(path.resolve("/app/backend"));
+    expect(alias.map((a) => a.find)).toEqual(["@/olympus", "@"]);
+    expect(alias[0]?.replacement).toBe(path.resolve("/app/olympus"));
   });
 
   it("also resolves the paths in tsconfig.json", () => {
