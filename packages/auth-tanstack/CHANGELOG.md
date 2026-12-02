@@ -1,5 +1,11 @@
 # @usehercules/auth-tanstack
 
+## 1.2.0
+
+### Minor Changes
+
+- [#277](https://github.com/withzeusai/hercules-js/pull/277) [`7320b41`](https://github.com/withzeusai/hercules-js/commit/7320b4134ce5aff1a0dac0cf8c0eca0645bc0e9d) Thanks [@grant0417](https://github.com/grant0417)! - Add `useBackendAuth` to `@usehercules/auth-tanstack/client`: the session's ID token in the shape a backend's auth provider takes, for an app on Olympus (`<OlympusProviderWithAuth client={client} useAuth={useBackendAuth}>`). The `convex` peer dependency is now optional, since such an app does not install it.
+
 ## 1.1.2
 
 ### Patch Changes
