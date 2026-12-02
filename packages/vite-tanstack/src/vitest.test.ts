@@ -47,6 +47,29 @@ describe("defineVitestConfig", () => {
     expect((config.resolve?.alias as Alias[]).map((a) => a.find)).toEqual(["@"]);
   });
 
+  it("runs an Olympus app's backend tests on a local server", () => {
+    const config = defineVitestConfig({ root: "/app", convexDir: false, backendDir: "backend" });
+    const [backend, frontend] = projects(config);
+    expect(backend?.test).toMatchObject({
+      name: "backend",
+      environment: "node",
+      include: ["backend/**/*.test.{ts,js}"],
+      globalSetup: ["@usehercules/olympus/test/setup"],
+    });
+    expect(frontend?.test?.name).toBe("frontend");
+    expect((config.resolve?.alias as Alias[]).map((a) => a.find)).toEqual(["@/backend", "@"]);
+    expect(
+      projects(
+        defineVitestConfig({
+          root: "/app",
+          convexDir: false,
+          backendDir: "backend",
+          backend: false,
+        }),
+      ).map((p) => p.test?.name),
+    ).toEqual(["frontend"]);
+  });
+
   it("lets each project be tuned or disabled", () => {
     const config = defineVitestConfig({
       root: "/app",

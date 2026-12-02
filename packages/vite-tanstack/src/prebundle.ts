@@ -25,6 +25,11 @@ export const PREBUNDLED_ENTRIES: readonly string[] = [
   "convex/react",
   "convex/server",
   "convex/values",
+  "@usehercules/olympus/client",
+  "@usehercules/olympus/react",
+  "@usehercules/olympus/react-query",
+  // The generated `backend/.olympus/api.ts`, which pages import, imports it.
+  "@usehercules/olympus/server",
   "@hookform/resolvers/zod",
   "motion/react",
   "@shadcn/react/message-scroller",
@@ -45,6 +50,17 @@ export const PREBUNDLED_ENTRIES: readonly string[] = [
 export const PREBUNDLED_EXPORT_MAPS: Readonly<Record<string, ExportedSubpathsOptions>> = {
   // `internals/` holds hooks the components import from inside the package.
   "@base-ui/react": { exclude: (subpath) => subpath.startsWith("./internals/") },
+};
+
+/**
+ * Entries that import a package their own does not install: an integration
+ * with one backend, in a package that serves several. Each is kept only when
+ * the app declares that package too, so the optimizer never meets an import it
+ * cannot resolve.
+ */
+export const PREBUNDLED_ENTRY_NEEDS: Readonly<Record<string, string>> = {
+  "@usehercules/auth-tanstack/convex": "convex",
+  "@usehercules/olympus/react-query": "@tanstack/react-query",
 };
 
 /** Server-only entries, on top of {@link PREBUNDLED_ENTRIES}. */
@@ -93,11 +109,20 @@ function entriesFor(
   const declared = readDeclaredDependencies(options.root);
   return [
     ...dependencies,
-    ...onlyDeclared(PREBUNDLED_ENTRIES, declared),
+    ...withNeedsDeclared(onlyDeclared(PREBUNDLED_ENTRIES, declared), declared),
     ...exportMapEntries(options.root, declared),
     ...(environment === "ssr" ? onlyDeclared(SSR_PREBUNDLED_ENTRIES, declared) : []),
     ...options.extra,
   ];
+}
+
+/** Drops the entries whose {@link PREBUNDLED_ENTRY_NEEDS} package the app does not declare. */
+function withNeedsDeclared(entries: string[], declared: Set<string> | undefined): string[] {
+  if (!declared) return entries;
+  return entries.filter((entry) => {
+    const needed = PREBUNDLED_ENTRY_NEEDS[entry];
+    return needed === undefined || declared.has(needed);
+  });
 }
 
 /** The subpath entries of each {@link PREBUNDLED_EXPORT_MAPS} package the app declares. */
