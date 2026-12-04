@@ -1,5 +1,11 @@
 # @usehercules/vite-tanstack
 
+## 1.2.0
+
+### Minor Changes
+
+- [#281](https://github.com/withzeusai/hercules-js/pull/281) [`94a0581`](https://github.com/withzeusai/hercules-js/commit/94a05814c673547d0f71bd543a7ecbe8ff105c3c) Thanks [@grant0417](https://github.com/grant0417)! - The `olympus` test project's global setup is now `@usehercules/olympus-cli/test/setup`: Olympus 0.0.4 moved its test harness from `@usehercules/olympus` into `@usehercules/olympus-cli`. Apps on Olympus 0.0.4 need `@usehercules/olympus-cli` as a dev dependency.
+
 ## 1.1.0
 
 ### Minor Changes
