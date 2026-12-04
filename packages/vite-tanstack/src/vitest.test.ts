@@ -54,7 +54,7 @@ describe("defineVitestConfig", () => {
       name: "olympus",
       environment: "node",
       include: ["olympus/**/*.test.{ts,js}"],
-      globalSetup: ["@usehercules/olympus/test/setup"],
+      globalSetup: ["@usehercules/olympus-cli/test/setup"],
     });
     expect(frontend?.test?.name).toBe("frontend");
     expect((config.resolve?.alias as Alias[]).map((a) => a.find)).toEqual(["@/olympus", "@"]);

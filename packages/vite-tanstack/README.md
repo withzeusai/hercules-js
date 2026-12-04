@@ -107,7 +107,7 @@ Optional peers that are not installed are skipped with a warning, unless you con
 The same aliases and `tsconfigPaths` as the Vite config, `passWithNoTests`, `restoreMocks`, and two projects:
 
 - `convex`: `convex/**/*.test.{ts,js}` in the `edge-runtime` environment, for backend functions run through `convex-test`. Needs `@edge-runtime/vm` in the app.
-- `olympus`, for an app on Olympus (`olympusDir: "olympus"`, with `convexDir: false` to drop the `convex` project): `olympus/**/*.test.{ts,js}` in the `node` environment, for backend functions run on a local `olympus-server` through `@usehercules/olympus/test`, whose global setup starts one for the run. Needs `@usehercules/olympus-server` in the app.
+- `olympus`, for an app on Olympus (`olympusDir: "olympus"`, with `convexDir: false` to drop the `convex` project): `olympus/**/*.test.{ts,js}` in the `node` environment, for backend functions run on a local `olympus-server` through `@usehercules/olympus-cli/test`, whose global setup starts one for the run. Needs `@usehercules/olympus-cli` and `@usehercules/olympus-server` in the app.
 - `frontend`: `src/**/*.test.{ts,tsx}` in `jsdom` with `@vitejs/plugin-react`, for components and logic through Testing Library. Needs `jsdom` in the app. `src/vitest.setup.ts` is used as a setup file when it exists.
 
 Each project takes `include`, `environment`, `setupFiles` and `globalSetup`, or `false` to drop it. `vitest` merges arbitrary Vitest options over the result.

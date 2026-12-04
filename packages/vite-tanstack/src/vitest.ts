@@ -56,8 +56,9 @@ export interface HerculesVitestOptions {
 
   /**
    * The `olympus` project, for apps with an `olympusDir`: backend functions run
-   * on a local `olympus-server` through `@usehercules/olympus/test`, which
-   * starts one for the run. Requires `@usehercules/olympus-server` in the app.
+   * on a local `olympus-server` through `@usehercules/olympus-cli/test`, which
+   * starts one for the run. Requires `@usehercules/olympus-cli` and
+   * `@usehercules/olympus-server` in the app.
    * Pass `false` to skip it.
    */
   olympus?: HerculesVitestProjectOptions | false;
@@ -112,7 +113,7 @@ export function defineVitestConfig(options: HerculesVitestOptions = {}): UserCon
         name: "olympus",
         environment: olympus.environment ?? "node",
         include: olympus.include ?? [`${olympusDir}/**/*.test.{ts,js}`],
-        globalSetup: olympus.globalSetup ?? ["@usehercules/olympus/test/setup"],
+        globalSetup: olympus.globalSetup ?? ["@usehercules/olympus-cli/test/setup"],
         ...(olympus.setupFiles ? { setupFiles: olympus.setupFiles } : {}),
       },
     });
