@@ -62,8 +62,8 @@ export type AuthCallbackStatus =
  */
 export interface UseAuthCallbackOptions {
   /**
-   * Timeout in milliseconds for each step of the callback. Once the tokens are
-   * saved, the backend and sync steps each get at least 60 seconds.
+   * How long each step waits before offering a retry. A late response can still
+   * complete the callback. After tokens are saved, each step gets at least 60 seconds.
    * @default 20000
    */
   timeoutMs?: number;
@@ -168,7 +168,13 @@ export function useAuthCallback(options: UseAuthCallbackOptions = {}): UseAuthCa
     signinRedirect,
   } = useAuth();
 
-  const [status, setStatus] = useState<AuthCallbackStatus>("processing-oauth");
+  // A redirect starts a new sign-in in another document. Only its own failure
+  // or timeout should update this page while navigation is pending.
+  type Restart = { previousError: ErrorContext | undefined };
+  type Step = AuthCallbackStatus | Restart;
+  const [step, setStep] = useState<Step>("processing-oauth");
+  const [notice, setNotice] = useState<{ step: Step; message: string }>();
+  const restart = useRef<Restart | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Track mount state to prevent state updates after unmount
@@ -177,7 +183,6 @@ export function useAuthCallback(options: UseAuthCallbackOptions = {}): UseAuthCa
   const hadAuthParams = useRef(hasAuthParams());
   // Track if we've already started sync to prevent double execution
   const syncStarted = useRef(false);
-  const missingStateRetryError = useRef<ErrorContext | null>(null);
 
   // Reset on mount, cleanup on unmount
   useEffect(() => {
@@ -188,36 +193,55 @@ export function useAuthCallback(options: UseAuthCallbackOptions = {}): UseAuthCa
     };
   }, []);
 
-  // Timeout protection with state awareness
+  const retry = useCallback(async () => {
+    const attempt = { previousError: oidcError };
+    restart.current = attempt;
+    setStep(attempt);
+    setError(null);
+    try {
+      await signinRedirect();
+    } catch (err) {
+      if (!mountedRef.current || restart.current !== attempt) return;
+      setError(err instanceof Error ? err.message : "Failed to restart sign-in. Please try again.");
+      setStep("error");
+    }
+  }, [oidcError, signinRedirect]);
+
+  // A timeout exposes the retry button without cancelling work that can still finish.
   useEffect(() => {
-    if (status === "success" || status === "error") return;
+    if (step === "success" || step === "error") return;
 
     const stepTimeoutMs =
-      status === "processing-oauth" ? timeoutMs : Math.max(timeoutMs, MIN_TIMEOUT_AFTER_TOKENS_MS);
+      step === "waiting-backend" || step === "syncing"
+        ? Math.max(timeoutMs, MIN_TIMEOUT_AFTER_TOKENS_MS)
+        : timeoutMs;
     const timeout = setTimeout(() => {
       if (mountedRef.current) {
-        setStatus("error");
-        setError("Authentication timed out. Please try again.");
+        setNotice({ step, message: "Authentication timed out. Please try again." });
       }
     }, stepTimeoutMs);
 
     return () => clearTimeout(timeout);
-  }, [status, timeoutMs]);
+  }, [step, timeoutMs]);
 
   // Track OIDC authentication progression
   useEffect(() => {
-    // Don't update if we're already past processing or in an error state
-    if (status !== "processing-oauth" && status !== "waiting-backend") return;
+    if (typeof step !== "string") {
+      if (oidcError?.source === "signinRedirect" && oidcError !== step.previousError) {
+        setStep("error");
+        setError(oidcError.message || "Failed to restart sign-in. Please try again.");
+      }
+      return;
+    }
+    if (restart.current || (step !== "processing-oauth" && step !== "waiting-backend")) return;
 
     // Handle OIDC errors
     if (oidcError) {
-      if (oidcError === missingStateRetryError.current) return;
       if (claimMissingStateRetry(oidcError)) {
-        missingStateRetryError.current = oidcError;
-        void signinRedirect();
+        void retry();
         return;
       }
-      setStatus("error");
+      setStep("error");
       setError(oidcError.message || "Authentication failed");
       return;
     }
@@ -229,9 +253,9 @@ export function useAuthCallback(options: UseAuthCallbackOptions = {}): UseAuthCa
     }
 
     // OIDC is done loading and authenticated - move to waiting for backend
-    if (!isAuthLoading && isOidcAuthenticated && status === "processing-oauth") {
+    if (!isAuthLoading && isOidcAuthenticated && step === "processing-oauth") {
       releaseMissingStateRetry();
-      setStatus("waiting-backend");
+      setStep("waiting-backend");
       return;
     }
 
@@ -242,13 +266,12 @@ export function useAuthCallback(options: UseAuthCallbackOptions = {}): UseAuthCa
       !isAuthLoading &&
       !isOidcAuthenticated &&
       !oidcError &&
-      status === "processing-oauth"
+      step === "processing-oauth"
     ) {
       // Use a small delay to avoid race condition during OIDC state transitions
       const failureTimeout = setTimeout(() => {
         if (mountedRef.current && !isOidcAuthenticated) {
-          setStatus("error");
-          setError("Authentication was cancelled or failed. Please try again.");
+          setNotice({ step, message: "Authentication was cancelled or failed. Please try again." });
         }
       }, 500);
 
@@ -256,11 +279,19 @@ export function useAuthCallback(options: UseAuthCallbackOptions = {}): UseAuthCa
     }
 
     return;
-  }, [isAuthLoading, isOidcAuthenticated, oidcError, status, onNoAuthParams, signinRedirect]);
+  }, [isAuthLoading, isOidcAuthenticated, oidcError, step, onNoAuthParams, retry]);
 
   // Sync with backend once backend is authenticated
   useEffect(() => {
-    if (status !== "waiting-backend" || !isBackendAuthenticated) return;
+    if (
+      step !== "waiting-backend" ||
+      !isBackendAuthenticated ||
+      !isOidcAuthenticated ||
+      oidcError ||
+      restart.current
+    ) {
+      return;
+    }
     if (syncStarted.current) return;
 
     syncStarted.current = true;
@@ -268,26 +299,25 @@ export function useAuthCallback(options: UseAuthCallbackOptions = {}): UseAuthCa
     async function performSync() {
       if (!mountedRef.current) return;
 
-      setStatus("syncing");
+      setStep("syncing");
 
       try {
         if (onSync) {
           await onSync();
         }
 
-        if (mountedRef.current) {
-          setStatus("success");
+        if (mountedRef.current && !restart.current) {
+          setStep("success");
         }
       } catch (err) {
+        if (!mountedRef.current || restart.current) return;
         console.error("Auth callback sync failed:", err);
-
-        if (!mountedRef.current) return;
 
         if (err instanceof ConvexError) {
           // try to extract the error message from the convex error
           const message = convexErrorMessage(err.data);
           if (message !== undefined) {
-            setStatus("error");
+            setStep("error");
             setError(message);
             return;
           }
@@ -299,33 +329,28 @@ export function useAuthCallback(options: UseAuthCallbackOptions = {}): UseAuthCa
             ? err.message
             : "Failed to complete authentication. Please try again.";
 
-        setStatus("error");
+        setStep("error");
         setError(errorMessage);
       }
     }
 
     performSync();
-  }, [status, isBackendAuthenticated, onSync]);
+  }, [step, isBackendAuthenticated, isOidcAuthenticated, oidcError, onSync]);
+
+  const currentNotice = notice?.step === step ? notice.message : null;
+  const activeStatus = typeof step === "string" ? step : "processing-oauth";
+  const status = currentNotice ? "error" : activeStatus;
 
   // Handle successful completion
   useEffect(() => {
-    if (status === "success") {
+    if (status === "success" && !restart.current) {
       onSuccess?.();
     }
   }, [status, onSuccess]);
 
-  // Retry handler
-  const retry = useCallback(async () => {
-    try {
-      await signinRedirect();
-    } catch (err) {
-      console.error("Failed to restart auth:", err);
-    }
-  }, [signinRedirect]);
-
   return {
     status,
-    error,
+    error: currentNotice ?? error,
     isLoading: status !== "success" && status !== "error",
     isSuccess: status === "success",
     isError: status === "error",

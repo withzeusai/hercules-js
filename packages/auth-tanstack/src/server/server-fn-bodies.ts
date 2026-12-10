@@ -22,7 +22,7 @@ import {
   resolveRedirectUri,
   toCookieSameSite,
 } from "./request-url";
-import { clearSessionCookies, isSessionExpired } from "./session";
+import { clearSessionCookies, isSessionExpired, logoutGeneration } from "./session";
 import { getResolvedSession } from "./session-context";
 import { readSession } from "./session-store";
 
@@ -99,12 +99,14 @@ async function generateAuthorizationUrl(options: GetAuthURLOptions = {}): Promis
   // herculesAuthMiddleware({ cookieSameSite }).
   const { secure, sameSite } = cookieSecurity(request);
   const cookieName = pkceCookieName(state);
+  const cookies = getCookies();
   setCookie(
     cookieName,
     encodePkceCookie(cookieName, {
       verifier: codeVerifier,
       returnPathname: options.returnPathname,
       redirectUri,
+      logoutGeneration: logoutGeneration(cookies),
     }),
     {
       httpOnly: true,
@@ -120,7 +122,7 @@ async function generateAuthorizationUrl(options: GetAuthURLOptions = {}): Promis
   // included), so this expires the oldest and keeps the most recent flows.
   // Clear with the same SameSite/Secure the cookies were set with so the
   // deletion is honored in the cross-site server-function context.
-  for (const name of staleSignInCookieNames(Object.keys(getCookies()))) {
+  for (const name of staleSignInCookieNames(Object.keys(cookies))) {
     deleteCookie(name, { path: "/", secure, sameSite: toCookieSameSite(sameSite) });
   }
 

@@ -2,7 +2,6 @@ import {
   useAuth as useOidcAuth,
   type AuthContextProps as OidcAuthContextProps,
 } from "react-oidc-context";
-import { useHerculesAuthProvider } from "./HerculesAuthProvider";
 import { useCallback, useMemo } from "react";
 
 export interface SigninOptions {
@@ -21,18 +20,16 @@ export interface AuthContextProps extends OidcAuthContextProps {
 }
 
 export function useAuth(): AuthContextProps {
-  const { userManager } = useHerculesAuthProvider();
   const auth = useOidcAuth();
 
-  const { signoutRedirect, removeUser, signinRedirect } = auth;
+  const { signoutRedirect, signinRedirect } = auth;
   const signout = useCallback(async () => {
-    const endpoint = await userManager.metadataService.getEndSessionEndpoint();
-    if (endpoint != null) {
-      await signoutRedirect();
-    } else {
-      await removeUser();
+    // react-oidc-context records navigator failures in auth.error and resolves
+    // with null. Callers awaiting signout must also know when a retry is needed.
+    if ((await signoutRedirect()) === null) {
+      throw new Error("Sign-out could not finish. Please try again.");
     }
-  }, [userManager, signoutRedirect, removeUser]);
+  }, [signoutRedirect]);
 
   const signin = useCallback(
     async (options?: SigninOptions) => {

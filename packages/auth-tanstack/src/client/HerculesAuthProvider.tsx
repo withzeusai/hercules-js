@@ -7,7 +7,7 @@ import {
 } from "../server/actions";
 import type { ClientUserInfo, Impersonator, NoUserInfo, User } from "../types";
 import type { AuthContextType, HerculesAuthProviderProps } from "./types";
-import { resolveSignOutNavigation, signOutFallback } from "./sign-out-redirect";
+import { clearLoginGate, resolveSignOutNavigation } from "./sign-out-redirect";
 import { tokenSource } from "./tokenStore";
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -86,17 +86,29 @@ export function HerculesAuthProvider({
     }
   }, [apply]);
 
-  // No `returnTo` default: an explicit "/" would override the app's configured
-  // `postLogoutRedirectUri`. Omitting it lets the server resolve the value the
-  // provider actually has registered.
-  const signOut = useCallback(async ({ returnTo }: { returnTo?: string } = {}) => {
-    try {
-      const { url } = await getSignOutUrl({ data: returnTo === undefined ? {} : { returnTo } });
-      window.location.href = await resolveSignOutNavigation(url, window.location.origin);
-    } catch {
-      window.location.href = signOutFallback(returnTo, window.location.origin);
-    }
-  }, []);
+  // Retain the provider URL if the gate request fails after the app action
+  // already removed the session and its ID token, so a retry can finish.
+  const pendingLogout = useRef<{
+    sessionId: string | undefined;
+    userId: string | undefined;
+    url: string;
+  } | null>(null);
+  const signOut = useCallback(
+    async ({ returnTo }: { returnTo?: string } = {}) => {
+      let pending = pendingLogout.current;
+      if (!pending || pending.sessionId !== sessionId || pending.userId !== user?.id) {
+        // The app action runs before closing the gate: a gated app serves server
+        // functions only while its gate is open.
+        const { url } = await getSignOutUrl({ data: returnTo === undefined ? {} : { returnTo } });
+        pending = { sessionId, userId: user?.id, url };
+        pendingLogout.current = pending;
+      }
+      await clearLoginGate();
+      window.location.href = await resolveSignOutNavigation(pending.url, window.location.origin);
+      pendingLogout.current = null;
+    },
+    [sessionId, user?.id],
+  );
 
   // Initial fetch — skipped when auth was pre-loaded via a route loader.
   useEffect(() => {

@@ -1,9 +1,16 @@
-import { deleteCookie, getCookies, getRequest, setCookie } from "@tanstack/react-start/server";
+import {
+  appendResponseHeader,
+  deleteCookie,
+  getCookies,
+  getRequest,
+  setCookie,
+} from "@tanstack/react-start/server";
 import { sessionCookieDomain, sessionCookieMaxAge } from "./config";
 import { cookieSecurity, toCookieSameSite } from "./request-url";
 import {
   type SessionData,
   chunkValue,
+  clearSessionCookies,
   deserializeSessionCookies,
   sealSession,
   sessionChunkName,
@@ -71,14 +78,13 @@ export async function writeSession(session: SessionData): Promise<void> {
   }
 }
 
-/** Expire every session cookie on the outgoing response. */
+/** Expire the browser's session and its pending sign-ins on this response. */
 export function clearSession(): void {
-  const { secure, sameSite } = cookieSecurity(getRequest());
-  const sameSiteOption = toCookieSameSite(sameSite);
-  const domain = sessionCookieDomain();
-  for (const name of staleSessionCookieNames(Object.keys(getCookies()), 0)) {
-    expireCookie(name, { secure, sameSite: sameSiteOption, domain });
-  }
+  const headers = clearSessionCookies(Object.keys(getCookies()), {
+    ...cookieSecurity(getRequest()),
+    domain: sessionCookieDomain(),
+  });
+  for (const header of headers) appendResponseHeader("Set-Cookie", header);
 }
 
 /**

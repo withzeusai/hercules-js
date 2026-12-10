@@ -235,6 +235,34 @@ describe("signOutBody", () => {
     expect(headers.filter((h) => h.includes("Domain=.example.com"))).toHaveLength(1);
   });
 
+  it("cancels pending callbacks and clears the host gate even without a readable session", async () => {
+    vi.stubEnv("HERCULES_AUTH_COOKIE_DOMAIN", ".example.com");
+    vi.mocked(getRequest).mockReturnValue(new Request("https://app.example.com/"));
+    vi.mocked(getCookies).mockReturnValue({
+      hercules_pkce_first: "verifier",
+      hercules_pkce_second: "another",
+      "__Host-hercules_gate": "gate",
+      preference: "keep",
+    });
+
+    const thrown = await signOutBody().catch((error: unknown) => error);
+    const headers = signOutHeaders(thrown);
+    expect(headers.map((header) => header.split("=")[0])).toEqual([
+      "hercules_pkce_first",
+      "hercules_pkce_second",
+      "__Host-hercules_gate",
+    ]);
+    expect(
+      headers.every(
+        (h) =>
+          h.includes("Path=/") &&
+          h.includes("Max-Age=0") &&
+          h.includes("Secure") &&
+          !h.includes("Domain="),
+      ),
+    ).toBe(true);
+  });
+
   it("clears session cookies without a Domain attribute when none is configured", async () => {
     vi.mocked(getRequest).mockReturnValue(new Request("https://app.example.com/account"));
     vi.mocked(getCookies).mockReturnValue({ "hercules_session.0": "sealed" });

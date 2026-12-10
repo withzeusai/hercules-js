@@ -1,3 +1,4 @@
+import { PKCE_COOKIE_PREFIX } from "./config";
 import { serializeCookie, type CookieOptions } from "./cookie-utils";
 import { fromBase64Url, toBase64Url } from "./encoding";
 
@@ -262,7 +263,7 @@ export function deserializeSessionCookies(cookies: Record<string, string>): stri
 }
 
 /**
- * Build `Set-Cookie` strings that expire every session cookie (all chunks).
+ * Build logout headers for session chunks, pending sign-ins, and the app login gate.
  *
  * Pass the `secure`/`sameSite` the session was set with so the deletion is
  * honored in the same context — a `SameSite=None; Secure` cookie set for an
@@ -274,9 +275,17 @@ export function clearSessionCookies(
   existingNames: readonly string[],
   options: Pick<CookieOptions, "secure" | "sameSite" | "domain"> = {},
 ): string[] {
-  const base = sessionCookieBase();
-  return expireCookieHeaders(
-    existingNames.filter((name) => name === base || name.startsWith(`${base}.`)),
-    options,
+  const headers = expireCookieHeaders(staleSessionCookieNames(existingNames, 0), options);
+  // Pending verifiers and the dispatcher gate belong only to this host, even
+  // when the app shares its session cookies across subdomains.
+  const pending = existingNames.filter((name) => name.startsWith(PKCE_COOKIE_PREFIX));
+  headers.push(
+    ...expireCookieHeaders(pending, { secure: options.secure, sameSite: options.sameSite }),
   );
+  if (existingNames.includes("__Host-hercules_gate")) {
+    headers.push(
+      ...expireCookieHeaders(["__Host-hercules_gate"], { secure: true, sameSite: "None" }),
+    );
+  }
+  return headers;
 }

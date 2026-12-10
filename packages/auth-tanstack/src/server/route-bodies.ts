@@ -12,7 +12,7 @@ import {
   sessionCookieMaxAge,
   staleSignInCookieNames,
 } from "./config";
-import { parseCookieNames, parseCookies, serializeCookie } from "./cookie-utils";
+import { parseCookies, serializeCookie } from "./cookie-utils";
 import {
   AUTH_ERROR_PARAM,
   OAuthProviderError,
@@ -26,7 +26,7 @@ import {
   resolveRedirectUri,
 } from "./request-url";
 import { authorizationParameters } from "./server-fn-bodies";
-import { type SessionData, sealSession, serializeSessionCookies } from "./session";
+import { type SessionData, logoutGeneration, sealSession, serializeSessionCookies } from "./session";
 import type {
   CallbackErrorReason,
   HandleAuthSuccessData,
@@ -229,6 +229,7 @@ export async function handleSignInInternal(
   // to Lax. Overridable via herculesAuthMiddleware({ cookieSameSite }).
   const { secure, sameSite } = cookieSecurity(request);
   const cookieName = pkceCookieName(state);
+  const cookies = parseCookies(request.headers.get("cookie") ?? "");
   headers.append(
     "Set-Cookie",
     serializeCookie(
@@ -237,6 +238,7 @@ export async function handleSignInInternal(
         verifier: codeVerifier,
         returnPathname: options?.returnPathname,
         redirectUri,
+        logoutGeneration: logoutGeneration(cookies),
       }),
       {
         httpOnly: true,
@@ -251,9 +253,7 @@ export async function handleSignInInternal(
   // Bound the number of pending verifier cookies. Abandoned flows would
   // otherwise linger until they expire and could overflow the cookie header,
   // so once over the cap expire the oldest and keep the most recent flows.
-  for (const name of staleSignInCookieNames(
-    parseCookieNames(request.headers.get("cookie") ?? ""),
-  )) {
+  for (const name of staleSignInCookieNames(Object.keys(cookies))) {
     deleteCookie(headers, name);
   }
 
@@ -275,9 +275,8 @@ export async function handleCallbackInternal(
   // grant also rejects a response whose `state` is missing or mismatched.
   const state = url.searchParams.get("state");
   const verifierCookieName = state ? pkceCookieName(state) : undefined;
-  const verifierCookie = verifierCookieName
-    ? parseCookies(request.headers.get("cookie") ?? "")[verifierCookieName]
-    : undefined;
+  const cookies = parseCookies(request.headers.get("cookie") ?? "");
+  const verifierCookie = verifierCookieName ? cookies[verifierCookieName] : undefined;
   // A cookie that cannot be decoded is as dead as a missing one, but is still
   // expired below so it stops riding along on every request.
   const pkce = verifierCookie ? decodePkceState(verifierCookie) : undefined;
@@ -340,15 +339,13 @@ export async function handleCallbackInternal(
     );
   }
 
-  if (!pkce) {
+  if (!pkce || pkce.logoutGeneration !== logoutGeneration(cookies)) {
     return handleError(
       request,
       {
         reason: "sign_in_expired",
-        message: "Unreadable sign-in state",
-        error: new PKCECookieMissingError(
-          "The PKCE verifier cookie for this sign-in is unreadable",
-        ),
+        message: "Invalid or expired sign-in state",
+        error: new PKCECookieMissingError(),
         clearCookieName,
       },
       options,
@@ -431,6 +428,7 @@ export async function handleCallbackInternal(
 
   const session: SessionData = {
     accessToken: tokens.access_token,
+    logoutGeneration: pkce.logoutGeneration,
     idToken: tokens.id_token,
     refreshToken: tokens.refresh_token,
     expiresAt,
@@ -468,7 +466,7 @@ export async function handleCallbackInternal(
   const domain = sessionCookieDomain();
   const headers = new Headers({ Location: destination.toString() });
 
-  const existingNames = parseCookieNames(request.headers.get("cookie") ?? "");
+  const existingNames = Object.keys(cookies);
   for (const header of serializeSessionCookies(
     sealed,
     {

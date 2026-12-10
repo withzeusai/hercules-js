@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientUserInfo } from "../types";
 
@@ -95,5 +95,43 @@ describe("HerculesAuthProvider when a token read comes back empty", () => {
     await tokenSource.fetch();
 
     expect(actions.checkSessionAction).not.toHaveBeenCalled();
+  });
+});
+
+describe("HerculesAuthProvider sign-out", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("retains the provider logout URL across gate failures after the app has signed out", async () => {
+    const gate = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", gate);
+    actions.getSignOutUrl.mockResolvedValueOnce({ url: "https://issuer.example/end" });
+    const { result } = renderHook(() => useAuth(), {
+      wrapper: ({ children }) => (
+        <HerculesAuthProvider initialAuth={SIGNED_IN}>{children}</HerculesAuthProvider>
+      ),
+    });
+
+    await act(async () => {
+      await expect(result.current.signOut()).rejects.toThrow("Sign-out could not finish");
+      await expect(result.current.signOut()).rejects.toThrow("Sign-out could not finish");
+    });
+    expect(actions.getSignOutUrl).toHaveBeenCalledOnce();
+    expect(gate).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the current page and allows retry when the app action fails", async () => {
+    actions.getSignOutUrl.mockRejectedValueOnce(new Error("network unavailable"));
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const { result } = renderHook(() => useAuth(), {
+      wrapper: ({ children }) => (
+        <HerculesAuthProvider initialAuth={SIGNED_IN}>{children}</HerculesAuthProvider>
+      ),
+    });
+    await act(async () => {
+      await expect(result.current.signOut()).rejects.toThrow("network unavailable");
+    });
+    expect(result.current.user?.id).toBe("user_1");
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

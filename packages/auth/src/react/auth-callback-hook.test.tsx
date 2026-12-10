@@ -194,6 +194,45 @@ describe("useAuthCallback", () => {
       }
     });
 
+    it.each(["OIDC", "backend"])(
+      "finishes when %s authenticates after its timeout",
+      async (stage) => {
+        vi.useFakeTimers();
+        try {
+          const onSuccess = vi.fn();
+          const onSync = vi.fn().mockResolvedValue(undefined);
+          if (stage === "backend") setAuthState({ isLoading: false, isAuthenticated: true });
+          const { result, rerender } = renderHook(
+            ({ ready }) => useAuthCallback({ isBackendAuthenticated: ready, onSync, onSuccess }),
+            { initialProps: { ready: stage === "OIDC" } },
+          );
+          act(() => vi.advanceTimersByTime(stage === "OIDC" ? 20_001 : 60_001));
+          expect(result.current.isError).toBe(true);
+
+          setAuthState({ isLoading: false, isAuthenticated: true });
+          rerender({ ready: true });
+          await act(async () => {});
+          expect(result.current.status).toBe("success");
+          expect(result.current.error).toBeNull();
+          expect(onSync).toHaveBeenCalledOnce();
+          expect(onSuccess).toHaveBeenCalledOnce();
+          expect(mockSigninRedirect).not.toHaveBeenCalled();
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it("keeps a rejected callback terminal even if auth state changes later", () => {
+      const onSync = vi.fn();
+      setAuthState({ error: new Error("Access denied") });
+      const { result, rerender } = renderHook(() => useAuthCallback({ onSync }));
+      setAuthState({ isLoading: false, isAuthenticated: true, error: undefined });
+      rerender();
+      expect(result.current.error).toBe("Access denied");
+      expect(onSync).not.toHaveBeenCalled();
+    });
+
     it("does not show a timeout while a sync takes 30 seconds", async () => {
       vi.useFakeTimers();
 
@@ -216,6 +255,26 @@ describe("useAuthCallback", () => {
         });
 
         expect(result.current.status).toBe("success");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("accepts a late sync result and clears the previous timeout", async () => {
+      vi.useFakeTimers();
+      try {
+        setAuthState({ isLoading: false, isAuthenticated: true });
+        const sync = Promise.withResolvers<void>();
+        const onSuccess = vi.fn();
+        const { result } = renderHook(() =>
+          useAuthCallback({ onSync: () => sync.promise, onSuccess }),
+        );
+        act(() => vi.advanceTimersByTime(60_001));
+        expect(result.current.isError).toBe(true);
+        await act(async () => sync.resolve());
+        expect(result.current.status).toBe("success");
+        expect(result.current.error).toBeNull();
+        expect(onSuccess).toHaveBeenCalledOnce();
       } finally {
         vi.useRealTimers();
       }
@@ -452,6 +511,33 @@ describe("useAuthCallback", () => {
       });
 
       expect(mockSigninRedirect).toHaveBeenCalledOnce();
+    });
+
+    it("ignores a late sync from the previous sign-in after a manual retry", async () => {
+      vi.useFakeTimers();
+      try {
+        const sync = Promise.withResolvers<void>();
+        const onSuccess = vi.fn();
+        setAuthState({ isLoading: false, isAuthenticated: true });
+        const { result } = renderHook(() =>
+          useAuthCallback({ onSync: () => sync.promise, onSuccess }),
+        );
+        act(() => vi.advanceTimersByTime(60_001));
+        expect(result.current.isError).toBe(true);
+        await act(() => result.current.retry());
+        await act(async () => sync.resolve());
+        expect(result.current.status).toBe("processing-oauth");
+        expect(result.current.error).toBeNull();
+        expect(onSuccess).not.toHaveBeenCalled();
+
+        act(() => vi.advanceTimersByTime(20_001));
+        expect(result.current.isError).toBe(true);
+        mockSigninRedirect.mockRejectedValueOnce(new Error("Network unavailable"));
+        await act(() => result.current.retry());
+        expect(result.current.error).toBe("Network unavailable");
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

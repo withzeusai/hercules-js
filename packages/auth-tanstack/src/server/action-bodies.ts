@@ -134,13 +134,10 @@ export async function refreshAuthBody(): Promise<ClientUserInfo | NoUserInfo> {
 export async function getSignOutUrlBody(returnTo?: string): Promise<{ url: string }> {
   const session = await readSession();
   const postLogoutRedirectUri = resolvePostLogoutRedirectUri(getRequest(), returnTo);
+  clearSession();
   const url = session
     ? await resolveLogoutLocation(postLogoutRedirectUri, session.idToken)
     : postLogoutRedirectUri;
-
-  // Clear the session on this response so the cookie is gone before the client
-  // navigates away to complete sign-out.
-  clearSession();
 
   return { url };
 }
