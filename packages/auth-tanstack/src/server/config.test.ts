@@ -162,11 +162,25 @@ describe("encodePkceCookie", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const returnPathname = `/search?q=${"x".repeat(MAX_PKCE_COOKIE_BYTES)}`;
 
-    const value = encodePkceCookie(name, { verifier: "v", returnPathname, redirectUri: "/cb" });
+    const value = encodePkceCookie(name, {
+      verifier: "v",
+      returnPathname,
+      redirectUri: "/cb",
+      logoutGeneration: "generation",
+    });
 
     expect(name.length + value.length).toBeLessThanOrEqual(MAX_PKCE_COOKIE_BYTES);
-    expect(decodePkceState(value)).toEqual({ verifier: "v", redirectUri: "/cb" });
+    expect(decodePkceState(value)).toEqual({
+      verifier: "v",
+      redirectUri: "/cb",
+      logoutGeneration: "generation",
+    });
     expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it.each([null, 1, ""])("rejects a malformed logout generation (%j)", (g) => {
+    const value = Buffer.from(JSON.stringify({ v: "v", g })).toString("base64url");
+    expect(decodePkceState(value)).toBeUndefined();
   });
 });
 

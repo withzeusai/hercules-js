@@ -8,7 +8,7 @@ import {
   PKCECookieMissingError,
 } from "./errors";
 import { buildRedirectUrl, handleCallbackInternal, handleSignInInternal } from "./route-bodies";
-import { unsealSession } from "./session";
+import { logoutCookieHeaders, unsealSession } from "./session";
 
 vi.mock("openid-client", () => ({
   discovery: vi.fn(async () => ({ serverMetadata: () => ({}) })),
@@ -121,6 +121,58 @@ describe("buildRedirectUrl", () => {
 });
 
 describe("handleCallbackInternal", () => {
+  function rotateLogoutCookie(): string {
+    const headers = logoutCookieHeaders([], { secure: true, sameSite: "Lax" });
+    const cookie = headers.find((h) => h.startsWith("hercules_session_logout="));
+    return cookie!.split(";")[0]!;
+  }
+
+  it("rejects a pending sign-in after logout before spending its code", async () => {
+    const verifier = encodePkceState({ verifier: "test-verifier" });
+    const response = await handleCallbackInternal(
+      callbackRequest({
+        cookie: `${VERIFIER_COOKIE}=${verifier}; ${rotateLogoutCookie()}`,
+      }),
+    );
+    expect(locationOf(response).searchParams.get(AUTH_ERROR_PARAM)).toBe("sign_in_expired");
+    expect(expiresVerifier(response)).toBe(true);
+    expect(oidc.authorizationCodeGrant).not.toHaveBeenCalled();
+  });
+
+  it("binds the callback session to the logout generation in which sign-in started", async () => {
+    const marker = rotateLogoutCookie();
+    const signIn = await handleSignInInternal(
+      new Request("https://app.example.com/auth/sign-in", { headers: { Cookie: marker } }),
+    );
+    const state = locationOf(signIn).searchParams.get("state")!;
+    const verifier = signIn.headers
+      .getSetCookie()
+      .find((h) => h.startsWith(`${pkceCookieName(state)}=`))!
+      .split(";")[0]!;
+    vi.mocked(oidc.authorizationCodeGrant).mockResolvedValue(
+      tokenResponse() as unknown as Awaited<ReturnType<typeof oidc.authorizationCodeGrant>>,
+    );
+    const response = await handleCallbackInternal(
+      callbackRequest({ state, cookie: `${marker}; ${verifier}` }),
+    );
+    const cookies = response.headers.getSetCookie();
+    const sealed = cookies
+      .find((h) => h.startsWith("hercules_session.0="))!
+      .split(";")[0]!
+      .slice("hercules_session.0=".length);
+    expect((await unsealSession(sealed))?.logoutGeneration).toBe(marker.split("=")[1]);
+    // A callback delivered after another tab logs out cannot restore the old marker.
+    expect(cookies.some((h) => h.startsWith("hercules_session_logout="))).toBe(false);
+    const newerLogout = await handleCallbackInternal(
+      callbackRequest({
+        state,
+        cookie: `${rotateLogoutCookie()}; ${verifier}`,
+      }),
+    );
+    expect(locationOf(newerLogout).searchParams.get(AUTH_ERROR_PARAM)).toBe("sign_in_expired");
+    expect(oidc.authorizationCodeGrant).toHaveBeenCalledOnce();
+  });
+
   it("completes the flow: long-lived session cookie, anchored redirect, verifier cleared", async () => {
     vi.mocked(oidc.authorizationCodeGrant).mockResolvedValue(
       tokenResponse() as unknown as Awaited<ReturnType<typeof oidc.authorizationCodeGrant>>,

@@ -73,6 +73,7 @@ export async function performRefreshGrant(session: SessionData): Promise<Session
         : undefined;
 
   return {
+    logoutGeneration: session.logoutGeneration,
     accessToken: tokens.access_token,
     idToken: tokens.id_token ?? session.idToken,
     refreshToken: tokens.refresh_token ?? session.refreshToken,

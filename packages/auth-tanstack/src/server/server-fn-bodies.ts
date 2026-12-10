@@ -22,7 +22,7 @@ import {
   resolveRedirectUri,
   toCookieSameSite,
 } from "./request-url";
-import { clearSessionCookies, isSessionExpired, logoutGeneration } from "./session";
+import { isSessionExpired, logoutCookieHeaders, logoutGeneration } from "./session";
 import { getResolvedSession } from "./session-context";
 import { readSession } from "./session-store";
 
@@ -164,7 +164,7 @@ export async function signOutBody(returnTo?: string): Promise<never> {
   // cookies are removed even when sign-out runs in a cross-site context or the
   // session cookie is domain-scoped (deletion matches on name/path/domain).
   const { secure, sameSite } = cookieSecurity(request);
-  const clearHeaders = clearSessionCookies(Object.keys(getCookies()), {
+  const clearHeaders = logoutCookieHeaders(Object.keys(getCookies()), {
     secure,
     sameSite,
     domain: sessionCookieDomain(),

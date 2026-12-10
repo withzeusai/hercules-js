@@ -274,7 +274,8 @@ export function decodePkceState(raw: string): PkceState | undefined {
       g?: unknown;
     } | null;
     if (decoded && typeof decoded.v === "string" && decoded.v) {
-      if (decoded.g !== undefined && (typeof decoded.g !== "string" || !decoded.g)) return undefined;
+      if (decoded.g !== undefined && (typeof decoded.g !== "string" || !decoded.g))
+        return undefined;
       return {
         verifier: decoded.v,
         returnPathname: typeof decoded.r === "string" ? decoded.r : undefined,

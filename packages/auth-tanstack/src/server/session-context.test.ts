@@ -1,5 +1,11 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { chunkValue, sealSession, sessionChunkName, type SessionData } from "./session";
+import {
+  chunkValue,
+  logoutCookieHeaders,
+  sealSession,
+  sessionChunkName,
+  type SessionData,
+} from "./session";
 
 vi.mock("@tanstack/react-start/server", () => ({
   getRequest: vi.fn(),
@@ -34,13 +40,14 @@ function refreshedTokens(overrides: Record<string, unknown> = {}) {
 }
 
 /** Point the mocked request context at a fresh Request carrying `session`. */
-async function givenSession(session: SessionData): Promise<Request> {
+async function givenSession(session: SessionData, browserGeneration?: string): Promise<Request> {
   const request = new Request("https://app.example.com/route");
   vi.mocked(getRequest).mockReturnValue(request);
   const sealed = await sealSession(session);
   const cookies = Object.fromEntries(
     chunkValue(sealed).map((chunk, index) => [sessionChunkName(index), chunk]),
   );
+  if (browserGeneration) cookies.hercules_session_logout = browserGeneration;
   vi.mocked(getCookies).mockReturnValue(cookies);
   return request;
 }
@@ -87,6 +94,37 @@ describe("getResolvedSession", () => {
       expect.objectContaining({ httpOnly: true, maxAge: expect.any(Number) }),
     );
   });
+
+  it.each([undefined, "previous-generation"])(
+    "refuses a late refresh after logout from generation %s",
+    async (previous) => {
+      vi.mocked(oidc.refreshTokenGrant).mockResolvedValue(refreshedTokens());
+      await givenSession(
+        {
+          logoutGeneration: previous,
+          accessToken: "old",
+          refreshToken: "rt",
+          expiresAt: NOW() - 10,
+        },
+        previous,
+      );
+      await expect(getResolvedSession()).resolves.toMatchObject({ accessToken: "new-access" });
+      const refreshedCookie = vi
+        .mocked(setCookie)
+        .mock.calls.find(([name]) => name === sessionChunkName(0))!;
+      const marker = logoutCookieHeaders([], { secure: true })[0]!.split(";")[0]!.split("=")[1]!;
+      vi.mocked(getRequest).mockReturnValue(new Request("https://app.example.com/after-logout"));
+      vi.mocked(getCookies).mockReturnValue({
+        hercules_session_logout: marker,
+        [sessionChunkName(0)]: refreshedCookie[1],
+      });
+      await expect(getResolvedSession()).resolves.toBeNull();
+      expect(oidc.refreshTokenGrant).toHaveBeenCalledTimes(1);
+
+      await givenSession({ accessToken: "fresh-login", logoutGeneration: marker }, marker);
+      await expect(getResolvedSession()).resolves.toMatchObject({ accessToken: "fresh-login" });
+    },
+  );
 
   it("resolves (and refreshes) once per request", async () => {
     vi.mocked(oidc.refreshTokenGrant).mockResolvedValue(refreshedTokens());

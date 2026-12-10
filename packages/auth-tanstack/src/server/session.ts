@@ -1,4 +1,4 @@
-import { PKCE_COOKIE_PREFIX } from "./config";
+import { DEFAULT_SESSION_COOKIE_MAX_AGE, PKCE_COOKIE_PREFIX } from "./config";
 import { serializeCookie, type CookieOptions } from "./cookie-utils";
 import { fromBase64Url, toBase64Url } from "./encoding";
 
@@ -44,6 +44,8 @@ const textDecoder = new TextDecoder();
  * separately, keeping the sealed payload small.
  */
 export interface SessionData {
+  /** Browser logout generation when sign-in began. Absent before the first logout. */
+  logoutGeneration?: string;
   /** OAuth 2.0 access token. Always present. */
   accessToken: string;
   /** OIDC ID token (a JWT), when the provider returns one. */
@@ -287,5 +289,44 @@ export function clearSessionCookies(
       ...expireCookieHeaders(["__Host-hercules_gate"], { secure: true, sameSite: "None" }),
     );
   }
+  return headers;
+}
+
+function logoutGenerationCookieName(): string {
+  return `${sessionCookieBase()}_logout`;
+}
+
+/** The app's logout marker contains no identity or credentials. */
+export function logoutGeneration(cookies: Readonly<Record<string, string>>): string | undefined {
+  const value = cookies[logoutGenerationCookieName()];
+  if (value === undefined) return undefined;
+  // A damaged marker still invalidates legacy sessions. Use a bounded,
+  // nonempty generation so the browser can complete a fresh sign-in.
+  return value.length > 0 && value.length <= 36 ? value : "invalid";
+}
+
+export function logoutCookieHeaders(
+  existingNames: readonly string[],
+  options: Pick<CookieOptions, "secure" | "sameSite" | "domain">,
+): string[] {
+  const headers = clearSessionCookies(existingNames, options);
+  const name = logoutGenerationCookieName();
+  if (options.domain && existingNames.includes(name)) {
+    // A host cookie from before a shared session domain was configured could
+    // shadow the new generation on this host.
+    headers.push(
+      ...expireCookieHeaders([name], { secure: options.secure, sameSite: options.sameSite }),
+    );
+  }
+  // Only logout writes this cookie. Late callback and refresh responses carry
+  // the generation they started with and cannot reset it.
+  headers.push(
+    serializeCookie(name, crypto.randomUUID(), {
+      ...options,
+      path: "/",
+      httpOnly: true,
+      maxAge: DEFAULT_SESSION_COOKIE_MAX_AGE,
+    }),
+  );
   return headers;
 }

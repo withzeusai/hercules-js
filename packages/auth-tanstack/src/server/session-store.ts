@@ -10,7 +10,8 @@ import { cookieSecurity, toCookieSameSite } from "./request-url";
 import {
   type SessionData,
   chunkValue,
-  clearSessionCookies,
+  logoutCookieHeaders,
+  logoutGeneration,
   deserializeSessionCookies,
   sealSession,
   sessionChunkName,
@@ -24,9 +25,11 @@ import {
  * a TanStack request context.
  */
 export async function readSession(): Promise<SessionData | null> {
-  const sealed = deserializeSessionCookies(getCookies());
+  const cookies = getCookies();
+  const sealed = deserializeSessionCookies(cookies);
   if (!sealed) return null;
-  return unsealSession(sealed);
+  const session = await unsealSession(sealed);
+  return session && session.logoutGeneration === logoutGeneration(cookies) ? session : null;
 }
 
 /**
@@ -80,7 +83,7 @@ export async function writeSession(session: SessionData): Promise<void> {
 
 /** Expire the browser's session and its pending sign-ins on this response. */
 export function clearSession(): void {
-  const headers = clearSessionCookies(Object.keys(getCookies()), {
+  const headers = logoutCookieHeaders(Object.keys(getCookies()), {
     ...cookieSecurity(getRequest()),
     domain: sessionCookieDomain(),
   });

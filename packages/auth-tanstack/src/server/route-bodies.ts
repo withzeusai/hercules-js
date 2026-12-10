@@ -26,7 +26,12 @@ import {
   resolveRedirectUri,
 } from "./request-url";
 import { authorizationParameters } from "./server-fn-bodies";
-import { type SessionData, logoutGeneration, sealSession, serializeSessionCookies } from "./session";
+import {
+  type SessionData,
+  logoutGeneration,
+  sealSession,
+  serializeSessionCookies,
+} from "./session";
 import type {
   CallbackErrorReason,
   HandleAuthSuccessData,
