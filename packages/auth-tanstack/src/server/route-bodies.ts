@@ -74,7 +74,7 @@ function withDeletedCookie(response: Response, name: string): Response {
 /** A callback failure, before the caller's preferences shape the response. */
 interface CallbackFailure {
   reason: CallbackErrorReason;
-  /** Logged, and the JSON body's `error` when the default response is JSON. */
+  /** Logged with the reason. Never sent to the browser. */
   message: string;
   /** Handed to `onError` and logged alongside `message`. */
   error?: unknown;
@@ -89,10 +89,11 @@ interface CallbackFailure {
 }
 
 /**
- * Failures a user recovers from by signing in again. By default they send the
- * user back into the app instead of answering with an error body.
+ * Failures that are usually the user's own doing (a cancel, a stale tab), so
+ * they are logged as warnings. The rest point at the provider, the server, or
+ * the app's own callback code, and are logged as errors.
  */
-const RECOVERABLE_REASONS: ReadonlySet<CallbackErrorReason> = new Set([
+const USER_CAUSED_REASONS: ReadonlySet<CallbackErrorReason> = new Set([
   "access_denied",
   "provider_error",
   "invalid_callback",
@@ -103,7 +104,13 @@ const RECOVERABLE_REASONS: ReadonlySet<CallbackErrorReason> = new Set([
  * Resolve a callback failure into a Response, honoring the caller's error
  * handling preferences (see {@link HandleCallbackOptions}). `onError` wins over
  * `errorRedirectUrl`, which in turn wins over the default: a redirect back into
- * the app for a recoverable failure, a JSON 500 otherwise.
+ * the app with the reason in `auth_error`, so an end user never lands on an
+ * error body.
+ *
+ * No failure has set a session cookie by the time it gets here: the callback
+ * sets one only after the exchange, `onSuccess`, and sealing all succeed. A
+ * session the browser already had from an earlier sign-in is left alone,
+ * because this failed sign-in did not change it.
  */
 async function handleError(
   request: Request,
@@ -111,13 +118,11 @@ async function handleError(
   options?: HandleCallbackOptions,
 ): Promise<Response> {
   const { reason, message, error, clearCookieName, pkce } = failure;
-  const recoverable = RECOVERABLE_REASONS.has(reason);
 
   // Always log before the response is shaped by caller preferences, otherwise
   // the failure is invisible whenever it's surfaced as a redirect or a generic
-  // message. A recoverable failure is usually the user's doing (a cancel, a
-  // stale tab), so it is a warning rather than an error.
-  const log = recoverable ? console.warn : console.error;
+  // message.
+  const log = USER_CAUSED_REASONS.has(reason) ? console.warn : console.error;
   if (error !== undefined) {
     log(`[auth-tanstack] Sign-in callback failed (${reason}): ${message}`, error);
   } else {
@@ -147,25 +152,19 @@ async function handleError(
     }
   }
 
-  if (recoverable) {
-    // Back to where the sign-in started, anchored to the app's origin (the
-    // same origin a successful callback redirects to) so a poisoned
-    // returnPathname cannot send the user off-site.
-    const origin = resolveCallbackUrl(request, pkce?.redirectUri).origin;
-    let location: URL;
-    try {
-      location = buildRedirectUrl(origin, pkce?.returnPathname ?? DEFAULT_REDIRECT);
-    } catch {
-      // A returnPathname the URL parser rejects (e.g. a bad host): go home.
-      location = buildRedirectUrl(origin, DEFAULT_REDIRECT);
-    }
-    location.searchParams.set(AUTH_ERROR_PARAM, reason);
-    return redirectResponse(location.toString(), clearCookieName);
+  // Back to where the sign-in started, anchored to the app's origin (the same
+  // origin a successful callback redirects to) so a poisoned returnPathname
+  // cannot send the user off-site.
+  const origin = resolveCallbackUrl(request, pkce?.redirectUri).origin;
+  let location: URL;
+  try {
+    location = buildRedirectUrl(origin, pkce?.returnPathname ?? DEFAULT_REDIRECT);
+  } catch {
+    // A returnPathname the URL parser rejects (e.g. a bad host): go home.
+    location = buildRedirectUrl(origin, DEFAULT_REDIRECT);
   }
-
-  const headers = new Headers({ "Content-Type": "application/json" });
-  if (clearCookieName) deleteCookie(headers, clearCookieName);
-  return new Response(JSON.stringify({ error: message }), { status: 500, headers });
+  location.searchParams.set(AUTH_ERROR_PARAM, reason);
+  return redirectResponse(location.toString(), clearCookieName);
 }
 
 /** A 302 to `location`, expiring `clearCookieName` when given. */
