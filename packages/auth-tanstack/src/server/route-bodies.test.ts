@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SESSION_COOKIE_MAX_AGE, encodePkceState, pkceCookieName } from "./config";
 import { setAuthOptions } from "./auth-options";
@@ -79,9 +80,16 @@ function expiresVerifier(response: Response): boolean {
   return response.headers.getSetCookie().some((h) => h.startsWith(`${VERIFIER_COOKIE}=;`));
 }
 
-/** No token, code, or verifier from the flow reached the log. */
+function setsSession(response: Response): boolean {
+  return response.headers.getSetCookie().some((h) => h.startsWith("hercules_session."));
+}
+
+/** No token, code, or verifier from the flow reached the log, on any logged property. */
 function expectNoSecretsLogged(log: { mock: { calls: unknown[][] } }): void {
-  const text = log.mock.calls.flat().map(String).join(" ");
+  const text = log.mock.calls
+    .flat()
+    .map((arg) => inspect(arg, { depth: null }))
+    .join(" ");
   for (const secret of [
     "auth-code",
     "test-verifier",
@@ -243,9 +251,7 @@ describe("handleCallbackInternal", () => {
     expect(response.headers.get("Content-Type")).toBeNull();
     expect(expiresVerifier(response)).toBe(true);
     // No session from a refused code.
-    expect(response.headers.getSetCookie().some((h) => h.startsWith("hercules_session."))).toBe(
-      false,
-    );
+    expect(setsSession(response)).toBe(false);
     // Still an error, not a warning: it can also mean a misconfigured client.
     expect(logged).toHaveBeenCalledWith(
       expect.stringContaining("(token_exchange_failed)"),
@@ -334,9 +340,7 @@ describe("handleCallbackInternal", () => {
     expect(response.headers.get("Content-Type")).toBeNull();
     expect(expiresVerifier(response)).toBe(true);
     // Neither a new session nor a sign-out: the earlier session is left as it was.
-    expect(response.headers.getSetCookie().some((h) => h.startsWith("hercules_session."))).toBe(
-      false,
-    );
+    expect(setsSession(response)).toBe(false);
     expect(logged).toHaveBeenCalledWith(
       expect.stringContaining("(on_success_failed)"),
       expect.any(Error),
@@ -357,9 +361,7 @@ describe("handleCallbackInternal", () => {
     expect(location.pathname).toBe("/");
     expect(location.searchParams.get(AUTH_ERROR_PARAM)).toBe("session_failed");
     expect(expiresVerifier(response)).toBe(true);
-    expect(response.headers.getSetCookie().some((h) => h.startsWith("hercules_session."))).toBe(
-      false,
-    );
+    expect(setsSession(response)).toBe(false);
     expect(logged).toHaveBeenCalledWith(
       expect.stringContaining("(session_failed)"),
       expect.any(Error),
