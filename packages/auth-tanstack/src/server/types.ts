@@ -76,10 +76,9 @@ export interface HandleSignInOptions {
  *   tabs, was started in another browser, already completed (a reloaded
  *   callback), or its cookie could not be read.
  * - `token_exchange_failed`: the provider rejected the authorization code or
- *   could not be reached. A common cause is a callback URL loaded twice: the
- *   second load presents a code the first already spent, and Hercules Auth
- *   then also revokes the tokens the first load received, so the user has to
- *   sign in again.
+ *   could not be reached. A common cause is two overlapping loads of the
+ *   callback URL: the second arrives before the first has finished and
+ *   presents a code the first already spent.
  * - `on_success_failed`: {@link HandleCallbackOptions.onSuccess} threw (e.g.
  *   provisioning the user failed, or the app rejected them). Handle it in
  *   `onError` to show the user a page of your own with the error's details.

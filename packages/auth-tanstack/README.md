@@ -115,11 +115,11 @@ Without `onError` or `errorRedirectUrl`, every failure sends the user back into 
 
 | `auth_error`            | When                                                                                                                                                                                                  |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `access_denied`         | The user cancelled or refused at the provider.                                                                                                                                                        |
+| `access_denied`         | The user canceled or refused at the provider.                                                                                                                                                         |
 | `provider_error`        | The provider returned another OAuth error instead of a code (e.g. `login_required` after `prompt: "none"`).                                                                                           |
 | `invalid_callback`      | The callback URL has no `state` or no `code`, such as a bookmarked `/auth/callback`.                                                                                                                  |
 | `sign_in_expired`       | No sign-in is pending for this `state`: it took longer than 10 minutes, was evicted because more than 10 sign-ins were pending, already completed (a reloaded callback), or its cookie is unreadable. |
-| `token_exchange_failed` | The provider refused the authorization code or could not be reached. A common cause is a callback that loaded twice, whose second load reused a code the first had already spent.                     |
+| `token_exchange_failed` | The provider refused the authorization code or could not be reached. A common cause is two overlapping loads of the callback, where the second reused a code the first had already spent.             |
 | `on_success_failed`     | Your `onSuccess` threw (e.g. provisioning the user failed, or the app rejected them).                                                                                                                 |
 | `session_failed`        | The session could not be sealed (e.g. a missing or short cookie password).                                                                                                                            |
 
