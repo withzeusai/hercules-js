@@ -89,14 +89,28 @@ interface CallbackFailure {
 }
 
 /**
- * Failures a user recovers from by signing in again. By default they send the
- * user back into the app instead of answering with an error body.
+ * Failures that are usually the user's own doing (a cancel, a stale tab), so
+ * they are logged as warnings rather than errors.
  */
-const RECOVERABLE_REASONS: ReadonlySet<CallbackErrorReason> = new Set([
+const USER_CAUSED_REASONS: ReadonlySet<CallbackErrorReason> = new Set([
   "access_denied",
   "provider_error",
   "invalid_callback",
   "sign_in_expired",
+]);
+
+/**
+ * Failures a user recovers from by signing in again. By default they send the
+ * user back into the app instead of answering with an error body.
+ *
+ * A failed token exchange is one: a common cause is a callback URL loaded
+ * twice, whose second load presents a code the first already spent, and a new
+ * sign-in gets a new code. It is not in {@link USER_CAUSED_REASONS} because it
+ * can also mean a misconfigured client or an unreachable provider.
+ */
+const RECOVERABLE_REASONS: ReadonlySet<CallbackErrorReason> = new Set([
+  ...USER_CAUSED_REASONS,
+  "token_exchange_failed",
 ]);
 
 /**
@@ -111,13 +125,11 @@ async function handleError(
   options?: HandleCallbackOptions,
 ): Promise<Response> {
   const { reason, message, error, clearCookieName, pkce } = failure;
-  const recoverable = RECOVERABLE_REASONS.has(reason);
 
   // Always log before the response is shaped by caller preferences, otherwise
   // the failure is invisible whenever it's surfaced as a redirect or a generic
-  // message. A recoverable failure is usually the user's doing (a cancel, a
-  // stale tab), so it is a warning rather than an error.
-  const log = recoverable ? console.warn : console.error;
+  // message.
+  const log = USER_CAUSED_REASONS.has(reason) ? console.warn : console.error;
   if (error !== undefined) {
     log(`[auth-tanstack] Sign-in callback failed (${reason}): ${message}`, error);
   } else {
@@ -147,7 +159,7 @@ async function handleError(
     }
   }
 
-  if (recoverable) {
+  if (RECOVERABLE_REASONS.has(reason)) {
     // Back to where the sign-in started, anchored to the app's origin (the
     // same origin a successful callback redirects to) so a poisoned
     // returnPathname cannot send the user off-site.

@@ -50,8 +50,8 @@ export function handleSignInRoute(options?: HandleSignInOptions) {
  * callback's origin).
  *
  * When the user cancels at the provider or the sign-in can no longer be
- * completed (it expired, or the callback URL was reloaded or bookmarked), the
- * user is sent back into the app with `?auth_error=<reason>` instead of an
+ * completed (it expired, the callback URL was reloaded or bookmarked, or the
+ * provider refused the code), the user is sent back into the app with `?auth_error=<reason>` instead of an
  * error body; see {@link HandleCallbackOptions.onError}.
  *
  * @public

@@ -6,8 +6,9 @@
  * Query parameter that carries the reason when a failed callback sends the
  * user back into the app, e.g. `/?auth_error=access_denied`. Its value is
  * always one of the fixed recoverable reasons (`access_denied`,
- * `provider_error`, `invalid_callback`, `sign_in_expired`), never provider
- * text, so the app can safely show a message for it.
+ * `provider_error`, `invalid_callback`, `sign_in_expired`,
+ * `token_exchange_failed`), never provider text, so the app can safely show a
+ * message for it.
  */
 export const AUTH_ERROR_PARAM = "auth_error";
 

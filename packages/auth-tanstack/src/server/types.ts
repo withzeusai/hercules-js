@@ -60,7 +60,7 @@ export interface HandleSignInOptions {
 /**
  * Why a callback failed, passed to {@link HandleCallbackOptions.onError}.
  *
- * The first four are recoverable: the user can simply sign in again, so by
+ * The first five are recoverable: the user can simply sign in again, so by
  * default they send the user back into the app with the reason in the
  * `auth_error` query parameter (see {@link HandleCallbackOptions.onError}).
  *
@@ -73,13 +73,15 @@ export interface HandleSignInOptions {
  *   sign-in took longer than 10 minutes, was evicted by newer sign-ins in other
  *   tabs, was started in another browser, already completed (a reloaded
  *   callback), or its cookie could not be read.
- *
- * The rest point at the server, the provider, or the app's own callback code,
- * where signing in again would not help, and default to an HTTP 500 JSON
- * response:
- *
  * - `token_exchange_failed`: the provider rejected the authorization code or
- *   could not be reached.
+ *   could not be reached. A common cause is a callback URL loaded twice: the
+ *   second load presents a code the first already spent, and Hercules Auth
+ *   then also revokes the tokens the first load received, so the user has to
+ *   sign in again.
+ *
+ * The rest point at the app's own callback code or its configuration, where
+ * signing in again would not help, and default to an HTTP 500 JSON response:
+ *
  * - `on_success_failed`: {@link HandleCallbackOptions.onSuccess} threw (e.g.
  *   provisioning the user failed, or the app rejected them). Handle it in
  *   `onError` to show the user a page of your own.

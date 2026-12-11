@@ -214,13 +214,58 @@ describe("handleCallbackInternal", () => {
     );
   });
 
-  it("clears the verifier and reports 500 when the token exchange fails", async () => {
-    vi.mocked(oidc.authorizationCodeGrant).mockRejectedValue(new Error("exchange failed"));
+  it("sends a failed token exchange back to the page it started from", async () => {
+    // What a second load of the same callback gets: the code is already spent.
+    const spentCode = Object.assign(new Error("invalid code"), { error: "invalid_grant" });
+    vi.mocked(oidc.authorizationCodeGrant).mockRejectedValue(spentCode);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const response = await handleCallbackInternal(callbackRequest({ returnPathname: "/orders" }));
+
+    const location = locationOf(response);
+    expect(location.origin).toBe("https://app.example.com");
+    expect(location.pathname).toBe("/orders");
+    expect(location.searchParams.get(AUTH_ERROR_PARAM)).toBe("token_exchange_failed");
+    expect(response.headers.get("Content-Type")).toBeNull();
+    expect(expiresVerifier(response)).toBe(true);
+    // No session from a refused code.
+    expect(response.headers.getSetCookie().some((h) => h.startsWith("hercules_session."))).toBe(
+      false,
+    );
+    // Still an error, not a warning: it can also mean a misconfigured client.
+    expect(logged).toHaveBeenCalledWith(
+      expect.stringContaining("(token_exchange_failed)"),
+      spentCode,
+    );
+  });
+
+  it("sends a failed token exchange with no return path home", async () => {
+    vi.mocked(oidc.authorizationCodeGrant).mockRejectedValue(new Error("fetch failed"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
 
     const response = await handleCallbackInternal(callbackRequest());
 
-    expect(response.status).toBe(500);
-    expect(await response.json()).toEqual({ error: "Token exchange failed" });
+    const location = locationOf(response);
+    expect(location.pathname).toBe("/");
+    expect(location.searchParams.get(AUTH_ERROR_PARAM)).toBe("token_exchange_failed");
+  });
+
+  it("hands a failed token exchange to onError when one is given", async () => {
+    const exchangeError = new Error("exchange failed");
+    vi.mocked(oidc.authorizationCodeGrant).mockRejectedValue(exchangeError);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onError = vi.fn(async () => new Response("handled", { status: 400 }));
+
+    const response = await handleCallbackInternal(callbackRequest({ returnPathname: "/orders" }), {
+      onError,
+    });
+
+    expect(response.status).toBe(400);
+    expect(onError.mock.calls[0]![0]).toMatchObject({
+      error: exchangeError,
+      reason: "token_exchange_failed",
+      returnPathname: "/orders",
+    });
     expect(expiresVerifier(response)).toBe(true);
   });
 
