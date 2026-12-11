@@ -46,13 +46,28 @@ export function HerculesAuthProvider({
   const [impersonator, setImpersonator] = useState<Impersonator | undefined>(initial.impersonator);
   const [loading, setLoading] = useState(!initialAuth);
 
-  // Latest user, read by the focus/visibility listener without making it a
-  // dependency (which would tear down and reinstall the listener each change).
-  const userRef = useRef<User | null>(initial.user);
-  userRef.current = user;
+  const latestAuth = useRef(initial);
+  const pendingLogout = useRef<{
+    userId: string | undefined;
+    sessionId: string | undefined;
+    request: ReturnType<typeof getSignOutUrl>;
+  } | null>(null);
 
   const apply = useCallback((auth: ClientUserInfo | NoUserInfo | undefined) => {
     const props = getProps(auth);
+    // Seeing the local session disappear is expected after sign-out. A new
+    // authenticated session needs its own provider logout URL.
+    const pending = pendingLogout.current;
+    if (
+      pending &&
+      props.user &&
+      (props.user.id !== pending.userId ||
+        props.sessionId !== pending.sessionId ||
+        (!props.sessionId && !latestAuth.current.user))
+    ) {
+      pendingLogout.current = null;
+    }
+    latestAuth.current = props;
     setUser(props.user);
     setSessionId(props.sessionId);
     setOrganizationId(props.organizationId);
@@ -86,29 +101,30 @@ export function HerculesAuthProvider({
     }
   }, [apply]);
 
-  // Retain the provider URL if the gate request fails after the app action
-  // already removed the session and its ID token, so a retry can finish.
-  const pendingLogout = useRef<{
-    sessionId: string | undefined;
-    userId: string | undefined;
-    url: string;
-  } | null>(null);
-  const signOut = useCallback(
-    async ({ returnTo }: { returnTo?: string } = {}) => {
-      let pending = pendingLogout.current;
-      if (!pending || pending.sessionId !== sessionId || pending.userId !== user?.id) {
-        // The app action runs before closing the gate: a gated app serves server
-        // functions only while its gate is open.
-        const { url } = await getSignOutUrl({ data: returnTo === undefined ? {} : { returnTo } });
-        pending = { sessionId, userId: user?.id, url };
-        pendingLogout.current = pending;
-      }
-      await clearLoginGate();
-      window.location.href = await resolveSignOutNavigation(pending.url, window.location.origin);
+  const signOut = useCallback(async ({ returnTo }: { returnTo?: string } = {}) => {
+    // The app action consumes the session and its ID token. Share its result
+    // across clicks and gate retries while the same sign-out is in progress.
+    const pending = (pendingLogout.current ??= {
+      userId: latestAuth.current.user?.id,
+      sessionId: latestAuth.current.sessionId,
+      request: getSignOutUrl({ data: returnTo === undefined ? {} : { returnTo } }),
+    });
+    let result;
+    try {
+      result = await pending.request;
+    } catch (error) {
+      if (pendingLogout.current === pending) pendingLogout.current = null;
+      throw error;
+    }
+    if (pendingLogout.current !== pending) return;
+    await clearLoginGate();
+    if (pendingLogout.current !== pending) return;
+    const destination = await resolveSignOutNavigation(result.url, window.location.origin);
+    if (pendingLogout.current === pending) {
+      window.location.href = destination;
       pendingLogout.current = null;
-    },
-    [sessionId, user?.id],
-  );
+    }
+  }, []);
 
   // Initial fetch — skipped when auth was pre-loaded via a route loader.
   useEffect(() => {
@@ -131,7 +147,7 @@ export function HerculesAuthProvider({
       // Only meaningful when a session currently exists. Without this gate a
       // signed-out user (public route, post sign-out, already-expired session)
       // would get `hasSession === false` and be reloaded on every focus.
-      if (inFlight || !userRef.current || document.visibilityState !== "visible") return;
+      if (inFlight || !latestAuth.current.user || document.visibilityState !== "visible") return;
       inFlight = true;
       try {
         const hasSession = await checkSessionAction();

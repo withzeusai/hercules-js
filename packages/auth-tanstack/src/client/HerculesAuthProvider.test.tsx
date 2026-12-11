@@ -99,17 +99,24 @@ describe("HerculesAuthProvider when a token read comes back empty", () => {
 });
 
 describe("HerculesAuthProvider sign-out", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function renderSignedIn() {
+    return renderHook(() => useAuth(), {
+      wrapper: ({ children }) => (
+        <HerculesAuthProvider initialAuth={SIGNED_IN}>{children}</HerculesAuthProvider>
+      ),
+    });
+  }
 
   it("retains the provider logout URL across gate failures after the app has signed out", async () => {
     const gate = vi.fn(async () => new Response(null, { status: 503 }));
     vi.stubGlobal("fetch", gate);
     actions.getSignOutUrl.mockResolvedValueOnce({ url: "https://issuer.example/end" });
-    const { result } = renderHook(() => useAuth(), {
-      wrapper: ({ children }) => (
-        <HerculesAuthProvider initialAuth={SIGNED_IN}>{children}</HerculesAuthProvider>
-      ),
-    });
+    const { result } = renderSignedIn();
 
     await act(async () => {
       await expect(result.current.signOut()).rejects.toThrow("Sign-out could not finish");
@@ -119,15 +126,107 @@ describe("HerculesAuthProvider sign-out", () => {
     expect(gate).toHaveBeenCalledTimes(2);
   });
 
+  function renderWithFailingGate() {
+    vi.spyOn(window, "top", "get").mockReturnValue({} as Window);
+    const provider = new URL("https://issuer.example/end");
+    provider.searchParams.set("post_logout_redirect_uri", window.location.href);
+    actions.getSignOutUrl
+      .mockResolvedValueOnce({ url: provider.href })
+      .mockResolvedValue({ url: window.location.href });
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockImplementation(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetch);
+    const { result } = renderSignedIn();
+    return { result, fetch, provider };
+  }
+
+  it.each([
+    { name: "uses the retained provider URL when revalidation signs the app out", replaced: false },
+    {
+      name: "discards the old URL when a replacement session is seen and then clears",
+      replaced: true,
+    },
+  ])("$name", async ({ replaced }) => {
+    const { result, fetch, provider } = renderWithFailingGate();
+    await act(async () => {
+      await expect(result.current.signOut()).rejects.toThrow("Sign-out could not finish");
+    });
+    if (replaced) {
+      // The same user can sign in again and get a different provider session.
+      actions.refreshAuthAction.mockResolvedValueOnce({ ...SIGNED_IN, sessionId: "session_2" });
+      await act(async () => {
+        await result.current.refreshAuth();
+      });
+      expect(result.current.sessionId).toBe("session_2");
+    }
+    actions.getAuthAction.mockResolvedValueOnce({ user: null });
+    await act(async () => {
+      await result.current.getAuth();
+    });
+    expect(result.current.user).toBeNull();
+
+    await act(async () => {
+      await result.current.signOut();
+    });
+    const providerRequests = fetch.mock.calls.filter(([, init]) => init?.mode === "no-cors");
+    expect(providerRequests.map(([url]) => url)).toEqual(replaced ? [] : [provider.href]);
+    expect(actions.getSignOutUrl).toHaveBeenCalledTimes(replaced ? 2 : 1);
+  });
+
+  it("retains the provider URL when an old auth refresh arrives after local sign-out", async () => {
+    const { result, fetch, provider } = renderWithFailingGate();
+    const response = Promise.withResolvers<ClientUserInfo>();
+    actions.refreshAuthAction.mockReturnValueOnce(response.promise);
+    let refreshing: ReturnType<typeof result.current.refreshAuth>;
+    act(() => {
+      refreshing = result.current.refreshAuth();
+    });
+    await act(async () => {
+      await expect(result.current.signOut()).rejects.toThrow("Sign-out could not finish");
+      actions.getAuthAction.mockResolvedValueOnce({ user: null });
+      await result.current.getAuth();
+    });
+    expect(result.current.user).toBeNull();
+    await act(async () => {
+      response.resolve(SIGNED_IN);
+      await refreshing;
+    });
+    await act(async () => {
+      await result.current.signOut();
+    });
+    expect(actions.getSignOutUrl).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledWith(provider.href, expect.objectContaining({ mode: "no-cors" }));
+  });
+
+  it("ignores a logout URL prepared after a different session takes over", async () => {
+    const { result } = renderSignedIn();
+    const fetch = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetch);
+    const response = Promise.withResolvers<{ url: string }>();
+    actions.getSignOutUrl.mockReturnValueOnce(response.promise);
+    const signingOut = result.current.signOut();
+
+    actions.getAuthAction.mockResolvedValueOnce({ ...SIGNED_IN, sessionId: "session_2" });
+    await act(async () => {
+      await result.current.getAuth();
+    });
+    expect(result.current.sessionId).toBe("session_2");
+    const before = window.location.href;
+    await act(async () => {
+      response.resolve({ url: "#obsolete" });
+      await signingOut;
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(window.location.href).toBe(before);
+  });
+
   it("keeps the current page and allows retry when the app action fails", async () => {
     actions.getSignOutUrl.mockRejectedValueOnce(new Error("network unavailable"));
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
-    const { result } = renderHook(() => useAuth(), {
-      wrapper: ({ children }) => (
-        <HerculesAuthProvider initialAuth={SIGNED_IN}>{children}</HerculesAuthProvider>
-      ),
-    });
+    const { result } = renderSignedIn();
     await act(async () => {
       await expect(result.current.signOut()).rejects.toThrow("network unavailable");
     });
