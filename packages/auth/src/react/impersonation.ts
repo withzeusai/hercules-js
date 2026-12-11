@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useAuth as useOidcAuth } from "react-oidc-context";
+import { useAuth } from "./use-auth";
 import { useHerculesAuthProvider } from "./HerculesAuthProvider";
 import {
   rememberHerculesImpersonationSession,
@@ -22,8 +22,8 @@ export type HerculesImpersonationState = {
 };
 
 export function useHerculesImpersonation(): HerculesImpersonationState {
-  const { userManager, impersonationStorageKey } = useHerculesAuthProvider();
-  const auth = useOidcAuth();
+  const { impersonationStorageKey } = useHerculesAuthProvider();
+  const auth = useAuth();
   const [storedSessionId, setStoredSessionId] = useState<string | null>(() =>
     readStoredImpersonationSessionId(impersonationStorageKey),
   );
@@ -46,25 +46,16 @@ export function useHerculesImpersonation(): HerculesImpersonationState {
       return;
     }
 
-    if (typeof window !== "undefined") {
-      window.localStorage.removeItem(impersonationStorageKey);
-    }
+    clearStoredImpersonationSession(impersonationStorageKey);
     setStoredSessionId(null);
   }, [auth.isAuthenticated, impersonationStorageKey, profileSessionId]);
 
   const stopImpersonating = useCallback(async () => {
-    if (typeof window !== "undefined") {
-      window.localStorage.removeItem(impersonationStorageKey);
-    }
+    clearStoredImpersonationSession(impersonationStorageKey);
     setStoredSessionId(null);
 
-    const endpoint = await userManager.metadataService.getEndSessionEndpoint();
-    if (endpoint != null) {
-      await auth.signoutRedirect();
-    } else {
-      await auth.removeUser();
-    }
-  }, [auth, impersonationStorageKey, userManager]);
+    await auth.signout();
+  }, [auth.signout, impersonationStorageKey]);
 
   return useMemo(
     () => ({
@@ -75,6 +66,14 @@ export function useHerculesImpersonation(): HerculesImpersonationState {
     }),
     [actorSub, auth.isAuthenticated, sessionId, stopImpersonating],
   );
+}
+
+function clearStoredImpersonationSession(storageKey: string): void {
+  try {
+    window.localStorage.removeItem(storageKey);
+  } catch {
+    // Framed apps can sign in with sessionStorage when localStorage is unavailable.
+  }
 }
 
 function readStoredImpersonationSessionId(storageKey: string) {

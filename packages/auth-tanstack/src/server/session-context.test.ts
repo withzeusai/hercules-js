@@ -1,5 +1,13 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { chunkValue, sealSession, sessionChunkName, type SessionData } from "./session";
+import {
+  chunkValue,
+  logoutCookieHeaders,
+  logoutGeneration,
+  sealSession,
+  serializeSessionCookies,
+  sessionChunkName,
+  type SessionData,
+} from "./session";
 
 vi.mock("@tanstack/react-start/server", () => ({
   getRequest: vi.fn(),
@@ -33,16 +41,34 @@ function refreshedTokens(overrides: Record<string, unknown> = {}) {
   } as unknown as Awaited<ReturnType<typeof oidc.refreshTokenGrant>>;
 }
 
-/** Point the mocked request context at a fresh Request carrying `session`. */
-async function givenSession(session: SessionData): Promise<Request> {
+/** Set up a request with the unscoped session cookies written by earlier releases. */
+async function givenSession(session: SessionData, browserGeneration?: string): Promise<Request> {
   const request = new Request("https://app.example.com/route");
   vi.mocked(getRequest).mockReturnValue(request);
   const sealed = await sealSession(session);
   const cookies = Object.fromEntries(
     chunkValue(sealed).map((chunk, index) => [sessionChunkName(index), chunk]),
   );
+  if (browserGeneration) cookies.hercules_session_logout = browserGeneration;
   vi.mocked(getCookies).mockReturnValue(cookies);
   return request;
+}
+
+/** Apply one host's Set-Cookie headers in delivery order. */
+function applyCookieHeaders(jar: Record<string, string>, headers: string[]): void {
+  for (const header of headers) {
+    const [pair = "", ...attributes] = header.split("; ");
+    const separator = pair.indexOf("=");
+    const name = pair.slice(0, separator);
+    if (attributes.includes("Max-Age=0")) delete jar[name];
+    else jar[name] = pair.slice(separator + 1);
+  }
+}
+
+function readBrowserSession(jar: Record<string, string>) {
+  vi.mocked(getRequest).mockReturnValue(new Request("https://app.example.com/route"));
+  vi.mocked(getCookies).mockReturnValue(jar);
+  return getResolvedSession();
 }
 
 beforeAll(() => {
@@ -86,6 +112,61 @@ describe("getResolvedSession", () => {
       expect.any(String),
       expect.objectContaining({ httpOnly: true, maxAge: expect.any(Number) }),
     );
+  });
+
+  it.each([undefined, "b9b83434-a20c-48d9-95f1-e39bc097c722"])(
+    "preserves a fresh sign-in when the refresh from generation %s arrives last",
+    async (previous) => {
+      vi.mocked(oidc.refreshTokenGrant).mockResolvedValue(refreshedTokens());
+      await givenSession(
+        {
+          logoutGeneration: previous,
+          accessToken: "old",
+          refreshToken: "rt",
+          expiresAt: NOW() - 10,
+        },
+        previous,
+      );
+      await expect(getResolvedSession()).resolves.toMatchObject({ accessToken: "new-access" });
+      // Hold these headers until after logout and the next sign-in have both completed.
+      const delayedWrites = vi.mocked(setCookie).mock.calls;
+      const delayedDeletes = vi.mocked(deleteCookie).mock.calls;
+      expect(delayedWrites.length).toBeGreaterThan(0);
+      const deliverRefresh = (jar: Record<string, string>) => {
+        for (const [name, value] of delayedWrites) jar[name] = value;
+        for (const [name] of delayedDeletes) delete jar[name];
+      };
+
+      const jar = { ...getCookies() };
+      applyCookieHeaders(jar, logoutCookieHeaders(Object.keys(jar), { secure: true }));
+      const signedOutJar = { ...jar };
+      deliverRefresh(signedOutJar);
+      await expect(readBrowserSession(signedOutJar)).resolves.toBeNull();
+
+      const generation = logoutGeneration(jar);
+      const freshSession = await sealSession({
+        accessToken: "fresh-login",
+        logoutGeneration: generation,
+      });
+      applyCookieHeaders(
+        jar,
+        serializeSessionCookies(freshSession, { secure: true }, Object.keys(jar), generation),
+      );
+      await expect(readBrowserSession(jar)).resolves.toMatchObject({ accessToken: "fresh-login" });
+      deliverRefresh(jar);
+      await expect(readBrowserSession(jar)).resolves.toMatchObject({ accessToken: "fresh-login" });
+      expect(oidc.refreshTokenGrant).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("accepts an unscoped session only when its sealed generation matches the logout marker", async () => {
+    const generation = crypto.randomUUID();
+    const session = { accessToken: "unscoped", logoutGeneration: generation };
+    await givenSession(session, generation);
+    await expect(getResolvedSession()).resolves.toMatchObject(session);
+
+    await givenSession(session, crypto.randomUUID());
+    await expect(getResolvedSession()).resolves.toBeNull();
   });
 
   it("resolves (and refreshes) once per request", async () => {

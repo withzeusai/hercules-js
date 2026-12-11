@@ -9,7 +9,7 @@ import {
 } from "oidc-client-ts";
 import { AuthProvider, useAuth } from "react-oidc-context";
 import type { PropsWithChildren } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HerculesUserManager } from "./user-manager";
 
 const AUTHORITY = "https://tenant.hercules-auth.com";
@@ -91,6 +91,19 @@ function navigationUrl(navigate: ReturnType<typeof fixture>["navigate"]): URL {
   return new URL(params!.url);
 }
 
+const GATE_LOGOUT = "/_hercules/gate/callback/logout";
+
+function stubProviderFetch(providerFetch: typeof fetch): void {
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    if (input === GATE_LOGOUT) return Promise.resolve(new Response(null, { status: 204 }));
+    return providerFetch(input, init);
+  });
+}
+
+beforeEach(() => {
+  stubProviderFetch(vi.fn().mockRejectedValue(new Error("Unexpected provider fetch")));
+});
+
 afterEach(async () => {
   for (const manager of managers.splice(0)) {
     manager.stopSilentRenew();
@@ -111,7 +124,7 @@ describe("HerculesUserManager signoutRedirect", () => {
   ])("uses confirmation when the literal ID-token sid is $name", async ({ sid }) => {
     const { manager, navigate, events } = fixture();
     const fetch = vi.fn();
-    vi.stubGlobal("fetch", fetch);
+    stubProviderFetch(fetch);
     await manager.storeUser(user(token({ sid }), { sid: "profile-is-not-the-ID-token" }));
 
     await manager.signoutRedirect();
@@ -249,12 +262,12 @@ describe("HerculesUserManager signoutRedirect", () => {
       events.push(`revoke:${body.get("token_type_hint")}`);
       return new Response("{}", { headers: { "content-type": "application/json" } });
     });
-    vi.stubGlobal("fetch", fetch);
+    stubProviderFetch(fetch);
     await manager.storeUser(user(token({ sid: null })));
 
     await manager.signoutRedirect();
 
-    expect(events).toEqual([...expected.map((type) => `revoke:${type}`), "unloaded", "navigate"]);
+    expect(events).toEqual(["unloaded", ...expected.map((type) => `revoke:${type}`), "navigate"]);
     expect(navigationUrl(navigate).searchParams.has("id_token_hint")).toBe(false);
   });
 
@@ -285,43 +298,124 @@ describe("HerculesUserManager signoutRedirect", () => {
     expect(events).toEqual(["unloaded"]);
   });
 
-  it("leaves loading and revocation errors inside the existing React navigator action", async () => {
-    const { manager, navigate, close, events } = fixture({ revokeTokensOnSignout: true });
-    let rejectRevocation!: (error: Error) => void;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        () =>
-          new Promise<Response>((_resolve, reject) => {
-            rejectRevocation = reject;
-          }),
-      ),
+  it("removes the session before trying revocation and still ends it when revocation fails", async () => {
+    const { manager, navigate, events } = fixture({ revokeTokensOnSignout: true });
+    const attempts: string[] = [];
+    stubProviderFetch(async (_input, init) => {
+      expect(await manager.getUser()).toBeNull();
+      attempts.push(new URLSearchParams(String(init?.body)).get("token_type_hint")!);
+      throw new Error("revocation failed");
+    });
+    await manager.storeUser(user(token({ sid: "active" })));
+
+    await manager.signoutRedirect();
+
+    expect(attempts).toEqual(["access_token", "refresh_token"]);
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(events).toEqual(["unloaded", "navigate"]);
+    expect(await manager.getUser()).toBeNull();
+  });
+
+  it("clears the app gate and a corrupt user before failed provider discovery", async () => {
+    const { manager } = fixture({ metadata: undefined });
+    await manager.settings.userStore.set(`user:${AUTHORITY}:${CLIENT_ID}`, "{broken");
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      expect(await manager.getUser()).toBeNull();
+      if (input === GATE_LOGOUT) return new Response(null, { status: 204 });
+      throw new Error("offline");
+    });
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(manager.signoutRedirect()).rejects.toThrow();
+
+    expect(fetch).toHaveBeenCalledWith(
+      GATE_LOGOUT,
+      expect.objectContaining({
+        method: "POST",
+        credentials: "same-origin",
+        mode: "same-origin",
+        redirect: "manual",
+        signal: expect.any(AbortSignal),
+      }),
     );
-    await manager.storeUser(user(token({ sid: null })));
-    const { result } = renderHook(() => useAuth(), {
-      wrapper: ({ children }: PropsWithChildren) => (
-        <AuthProvider userManager={manager}>{children}</AuthProvider>
-      ),
-    });
-    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(await manager.getUser()).toBeNull();
+  });
 
-    let signout!: ReturnType<typeof manager.signoutRedirect>;
-    act(() => {
-      signout = result.current.signoutRedirect();
+  it("a refresh that arrives after logout cannot restore the session", async () => {
+    const { manager } = fixture({
+      metadata: { issuer: AUTHORITY, token_endpoint: `${AUTHORITY}/token` },
     });
-    await waitFor(() => expect(result.current.activeNavigator).toBe("signoutRedirect"));
-    await waitFor(() => expect(rejectRevocation).toBeDefined());
-    await act(async () => {
-      rejectRevocation(new Error("revocation failed"));
-      await signout;
+    let received!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      received = resolve;
     });
+    let respond!: (value: Response) => void;
+    stubProviderFetch(async () => {
+      received();
+      return new Promise<Response>((resolve) => {
+        respond = resolve;
+      });
+    });
+    await manager.storeUser(user());
+    const refreshing = manager.signinSilent();
 
-    expect(result.current.activeNavigator).toBeUndefined();
-    expect(result.current.error?.source).toBe("signoutRedirect");
+    await pending;
+    await manager.signoutRedirect();
+    respond(Response.json({ access_token: "rotated", token_type: "Bearer" }));
+
+    await expect(refreshing).rejects.toThrow("session changed");
+    expect(await manager.getUser()).toBeNull();
+  });
+
+  it("times out a stalled discovery without navigating when it eventually completes", async () => {
+    vi.useFakeTimers();
+    try {
+      const { manager, navigate } = fixture();
+      let release!: (url: string) => void;
+      vi.spyOn(manager.metadataService, "getEndSessionEndpoint").mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      );
+      await manager.storeUser(user());
+      const timedOut = expect(manager.signoutRedirect()).rejects.toThrow("too long");
+
+      await vi.advanceTimersByTimeAsync(5000);
+      await timedOut;
+      expect(await manager.getUser()).toBeNull();
+
+      release(END_SESSION);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(navigate).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([404, 405])(
+    "clears local state on a standalone app returning %i at the gate path",
+    async (status) => {
+      const { manager, navigate } = fixture({ metadata: { issuer: AUTHORITY } });
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status })));
+      await manager.storeUser(user());
+
+      await manager.signoutRedirect();
+
+      expect(await manager.getUser()).toBeNull();
+      expect(navigate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reports an unsuccessful gate response after removing the local session", async () => {
+    const { manager, navigate } = fixture();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 503 })));
+    await manager.storeUser(user());
+
+    await expect(manager.signoutRedirect()).rejects.toThrow("sign-in cookie");
+
+    expect(await manager.getUser()).toBeNull();
     expect(navigate).not.toHaveBeenCalled();
-    expect(close).toHaveBeenCalledOnce();
-    expect(events).toEqual([]);
-    expect(await manager.getUser()).not.toBeNull();
   });
 });
 
@@ -343,7 +437,7 @@ describe("HerculesUserManager signoutRedirect inside a frame", () => {
       }
       return new Response("{}", { headers: { "content-type": "application/json" } });
     });
-    vi.stubGlobal("fetch", fetch);
+    stubProviderFetch(fetch);
     return fetch;
   }
 
@@ -352,6 +446,42 @@ describe("HerculesUserManager signoutRedirect inside a frame", () => {
     expect(call).toBeDefined();
     return new URL(String(call![0]));
   }
+
+  it("retries gate cleanup with the original provider session hint, then forgets it", async () => {
+    simulateFrame();
+    const { manager } = fixture();
+    const idToken = token({ sid: "session-before-gate-failure" });
+    await manager.storeUser(user(idToken));
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockImplementation(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(manager.signoutRedirect()).rejects.toThrow("sign-in cookie");
+    expect(await manager.getUser()).toBeNull();
+    await manager.signoutRedirect();
+    await manager.signoutRedirect();
+
+    const hints = fetch.mock.calls
+      .filter(([, init]) => init?.mode === "no-cors")
+      .map(([url]) => new URL(String(url)).searchParams.get("id_token_hint"));
+    expect(hints).toEqual([idToken, null]);
+  });
+
+  it("uses the current user's hint if someone signs in between logout attempts", async () => {
+    simulateFrame();
+    const { manager } = fixture();
+    await manager.storeUser(user(token({ sid: "previous" })));
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 503 }));
+    await expect(manager.signoutRedirect()).rejects.toThrow("sign-in cookie");
+
+    const current = token({ sid: "current" });
+    await manager.storeUser(user(current));
+    const fetch = stubEndSession([]);
+    await manager.signoutRedirect();
+    expect(endSessionUrl(fetch).searchParams.get("id_token_hint")).toBe(current);
+  });
 
   it.each([
     { name: "a different top window", top: () => ({}) as Window },
@@ -420,9 +550,9 @@ describe("HerculesUserManager signoutRedirect inside a frame", () => {
 
     expect(navigate).not.toHaveBeenCalled();
     expect(events).toEqual([
+      "unloaded",
       "revoke:access_token",
       "revoke:refresh_token",
-      "unloaded",
       "end-session",
     ]);
   });
@@ -430,8 +560,7 @@ describe("HerculesUserManager signoutRedirect inside a frame", () => {
   it("signs out locally when the background request fails", async () => {
     simulateFrame();
     const { manager, close, events } = fixture();
-    vi.stubGlobal(
-      "fetch",
+    stubProviderFetch(
       vi.fn(async () => {
         throw new TypeError("Failed to fetch");
       }),
@@ -449,8 +578,7 @@ describe("HerculesUserManager signoutRedirect inside a frame", () => {
     simulateFrame();
     const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
     const { manager, events } = fixture();
-    vi.stubGlobal(
-      "fetch",
+    stubProviderFetch(
       vi.fn(async (_input: unknown, init?: RequestInit) => {
         init?.signal?.throwIfAborted();
         return new Promise<Response>(() => {});

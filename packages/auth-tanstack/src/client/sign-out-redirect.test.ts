@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isFramed, resolveSignOutNavigation, signOutFallback } from "./sign-out-redirect";
+import {
+  clearLoginGate,
+  isFramed,
+  resolveSignOutNavigation,
+  signOutFallback,
+} from "./sign-out-redirect";
 
 const origin = "https://app.example.com";
 
@@ -63,6 +68,30 @@ describe("isFramed", () => {
       throw new DOMException("Blocked a frame", "SecurityError");
     });
     expect(isFramed()).toBe(true);
+  });
+});
+
+describe("clearLoginGate", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([204, 404, 405])("accepts the dispatcher or a standalone app (%i)", async (status) => {
+    const fetch = vi.fn(async () => new Response(null, { status }));
+    vi.stubGlobal("fetch", fetch);
+    await clearLoginGate();
+    expect(fetch).toHaveBeenCalledWith("/_hercules/gate/callback/logout", {
+      method: "POST",
+      credentials: "same-origin",
+      redirect: "manual",
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it("reports an unavailable gate", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 503 })),
+    );
+    await expect(clearLoginGate()).rejects.toThrow("Sign-out could not finish");
   });
 });
 

@@ -4,6 +4,8 @@ import {
   clearSessionCookies,
   deserializeSessionCookies,
   isSessionExpired,
+  logoutCookieHeaders,
+  logoutGeneration,
   sealSession,
   serializeSessionCookies,
   sessionChunkName,
@@ -242,5 +244,43 @@ describe("session cookie domain", () => {
     expect(cleared.every((h) => h.startsWith(`${SESSION_COOKIE}.0=;`))).toBe(true);
     expect(cleared.every((h) => h.includes("Max-Age=0"))).toBe(true);
     expect(cleared.filter((h) => h.includes("Domain=.example.com"))).toHaveLength(1);
+  });
+});
+
+describe("logout generation", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("rotates a credential-free generation even with an empty cookie jar", () => {
+    vi.stubEnv("HERCULES_AUTH_COOKIE_NAME", "first_app");
+    const [marker] = logoutCookieHeaders([], { secure: true, sameSite: "None" });
+    expect(marker).toMatch(/^first_app_logout=[0-9a-f-]{36};/);
+    expect(marker).toContain("HttpOnly");
+    expect(marker).toContain("Secure");
+    expect(marker).toContain("SameSite=None");
+    expect(marker).not.toContain("Domain=");
+    const cookies = cookieRecord([marker!]);
+    const generation = logoutGeneration(cookies);
+    expect(logoutGeneration(cookieRecord(logoutCookieHeaders(Object.keys(cookies), {})))).not.toBe(
+      generation,
+    );
+    vi.stubEnv("HERCULES_AUTH_COOKIE_NAME", "second_app");
+    expect(logoutGeneration(cookies)).toBeUndefined();
+  });
+
+  it.each(["", "x".repeat(256)])("allows fresh sign-ins with a damaged marker", (value) => {
+    expect(logoutGeneration({ hercules_session_logout: value })).toBe("invalid");
+  });
+
+  it("removes a host-only shadow when setting the shared-domain logout generation", () => {
+    const headers = logoutCookieHeaders(["hercules_session_logout"], {
+      secure: true,
+      sameSite: "None",
+      domain: ".example.com",
+    });
+    expect(headers).toHaveLength(2);
+    expect(headers[0]).toContain("Max-Age=0");
+    expect(headers[0]).not.toContain("Domain=");
+    expect(headers[1]).toMatch(/^hercules_session_logout=[0-9a-f-]{36};/);
+    expect(headers[1]).toContain("Domain=.example.com");
   });
 });
