@@ -513,7 +513,7 @@ describe("handleCallbackInternal user-caused failures", () => {
       callbackRequest({ cookie: `${VERIFIER_COOKIE}=${value}` }),
     );
 
-    // Never reaches the token exchange (which would answer 500).
+    // Never reaches the token exchange (which would fail as token_exchange_failed).
     expect(oidc.authorizationCodeGrant).not.toHaveBeenCalled();
     expect(onError.mock.calls[0]![0]).toMatchObject({ reason: "sign_in_expired" });
     expect(onError.mock.calls[0]![0].error).toBeInstanceOf(PKCECookieMissingError);

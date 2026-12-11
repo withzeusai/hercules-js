@@ -66,7 +66,7 @@ export interface HandleSignInOptions {
  * four are usually the user's own doing and are logged as warnings; the rest
  * are logged as errors.
  *
- * - `access_denied`: the user cancelled or refused at the provider.
+ * - `access_denied`: the user canceled or refused at the provider.
  * - `provider_error`: the provider returned another OAuth error instead of a
  *   code (e.g. `login_required` after `prompt=none`).
  * - `invalid_callback`: the callback URL had no `state` or no `code`, such as
