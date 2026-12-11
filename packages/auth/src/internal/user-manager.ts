@@ -67,6 +67,9 @@ async function clearGateSession(): Promise<void> {
 }
 
 export class HerculesUserManager extends UserManager {
+  // A retry may need the provider's session hint after the local user is gone.
+  private pendingLogoutHint?: string;
+
   override async signoutRedirect({
     redirectMethod,
     ...args
@@ -74,14 +77,22 @@ export class HerculesUserManager extends UserManager {
     // A damaged stored user may be unreadable. Its absence only costs the
     // optional hint and token revocation; removal still works by storage key.
     const user = await this._loadUser().catch(() => null);
+    const hint = args.id_token_hint ?? (user ? user.id_token : this.pendingLogoutHint);
+    this.pendingLogoutHint = hint;
     await this.removeUser();
 
     const [request] = await Promise.all([
-      this.prepareProviderLogout(args, user),
+      this.prepareProviderLogout({ ...args, id_token_hint: hint }, user),
       clearGateSession(),
     ]);
-    if (!request) return;
+    if (request) await this.navigateToProviderLogout(request, redirectMethod);
+    if (this.pendingLogoutHint === hint) this.pendingLogoutHint = undefined;
+  }
 
+  private async navigateToProviderLogout(
+    request: SignoutRequest,
+    redirectMethod: SignoutRedirectArgs["redirectMethod"],
+  ) {
     const url = logoutRedirectUrl(request.url, this.settings.client_id);
     if (this.settings.redirectTarget !== "top" && isFramed()) {
       await endSessionInBackground(url);
@@ -135,7 +146,6 @@ export class HerculesUserManager extends UserManager {
       request_type: "so:r",
       post_logout_redirect_uri: this.settings.post_logout_redirect_uri,
       ...args,
-      id_token_hint: args.id_token_hint ?? user?.id_token,
     });
   }
 

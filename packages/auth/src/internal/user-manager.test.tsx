@@ -447,6 +447,42 @@ describe("HerculesUserManager signoutRedirect inside a frame", () => {
     return new URL(String(call![0]));
   }
 
+  it("retries gate cleanup with the original provider session hint, then forgets it", async () => {
+    simulateFrame();
+    const { manager } = fixture();
+    const idToken = token({ sid: "session-before-gate-failure" });
+    await manager.storeUser(user(idToken));
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockImplementation(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(manager.signoutRedirect()).rejects.toThrow("sign-in cookie");
+    expect(await manager.getUser()).toBeNull();
+    await manager.signoutRedirect();
+    await manager.signoutRedirect();
+
+    const hints = fetch.mock.calls
+      .filter(([, init]) => init?.mode === "no-cors")
+      .map(([url]) => new URL(String(url)).searchParams.get("id_token_hint"));
+    expect(hints).toEqual([idToken, null]);
+  });
+
+  it("uses the current user's hint if someone signs in between logout attempts", async () => {
+    simulateFrame();
+    const { manager } = fixture();
+    await manager.storeUser(user(token({ sid: "previous" })));
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 503 }));
+    await expect(manager.signoutRedirect()).rejects.toThrow("sign-in cookie");
+
+    const current = token({ sid: "current" });
+    await manager.storeUser(user(current));
+    const fetch = stubEndSession([]);
+    await manager.signoutRedirect();
+    expect(endSessionUrl(fetch).searchParams.get("id_token_hint")).toBe(current);
+  });
+
   it.each([
     { name: "a different top window", top: () => ({}) as Window },
     {
