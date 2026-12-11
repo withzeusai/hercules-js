@@ -111,18 +111,21 @@ handleCallbackRoute({
 
 #### When the callback fails
 
-Without `onError` or `errorRedirectUrl`, a failure the user can recover from by signing in again sends them back into the app instead of showing an error body. They return to the page the sign-in started from (the flow's `returnPathname`, anchored to your origin), or `/` when that is unknown, with an `auth_error` query parameter naming the reason:
+Without `onError` or `errorRedirectUrl`, every failure sends the user back into the app instead of showing an error body. They return to the page the sign-in started from (the flow's `returnPathname`, anchored to your origin), or `/` when that is unknown, with an `auth_error` query parameter naming the reason:
 
-| `auth_error`       | When                                                                                                                                                                                                  |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `access_denied`    | The user cancelled or refused at the provider.                                                                                                                                                        |
-| `provider_error`   | The provider returned another OAuth error instead of a code (e.g. `login_required` after `prompt: "none"`).                                                                                           |
-| `invalid_callback` | The callback URL has no `state` or no `code`, such as a bookmarked `/auth/callback`.                                                                                                                  |
-| `sign_in_expired`  | No sign-in is pending for this `state`: it took longer than 10 minutes, was evicted because more than 10 sign-ins were pending, already completed (a reloaded callback), or its cookie is unreadable. |
+| `auth_error`            | When                                                                                                                                                                                                  |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `access_denied`         | The user canceled or refused at the provider.                                                                                                                                                         |
+| `provider_error`        | The provider returned another OAuth error instead of a code (e.g. `login_required` after `prompt: "none"`).                                                                                           |
+| `invalid_callback`      | The callback URL has no `state` or no `code`, such as a bookmarked `/auth/callback`.                                                                                                                  |
+| `sign_in_expired`       | No sign-in is pending for this `state`: it took longer than 10 minutes, was evicted because more than 10 sign-ins were pending, already completed (a reloaded callback), or its cookie is unreadable. |
+| `token_exchange_failed` | The provider refused the authorization code or could not be reached. A common cause is two overlapping loads of the callback, where the second reused a code the first had already spent.             |
+| `on_success_failed`     | Your `onSuccess` threw (e.g. provisioning the user failed, or the app rejected them).                                                                                                                 |
+| `session_failed`        | The session could not be sealed (e.g. a missing or short cookie password).                                                                                                                            |
 
-The value is always one of these four, never provider text, so it is safe to show a message for it. Read it with `AUTH_ERROR_PARAM` (exported from the root entry), and if a guard starts sign-in automatically, skip that while `auth_error` is present, or a user who cancels is sent straight back to the provider.
+The value is always one of these seven, never provider or error text, so it is safe to show a message for it. Read it with `AUTH_ERROR_PARAM` (exported from the root entry), and if a guard starts sign-in automatically, skip that while `auth_error` is present, or a user who cancels is sent straight back to the provider.
 
-The remaining failures, `token_exchange_failed`, `on_success_failed` (your `onSuccess` threw), and `session_failed`, point at the server, the provider, or the app's own callback code, where signing in again would not help, and answer with HTTP 500 and a JSON `{ error }` body. Handle them in `onError` to show a page of your own. Every failure is logged, and the failed flow's PKCE cookie is expired on whatever response is returned.
+Handle `on_success_failed` in `onError` when you want to show the user why your `onSuccess` refused them, since the redirect carries only the reason. No failure sets a session cookie, and a session the browser already had from an earlier sign-in is left as it was. Every failure is logged (the first four as warnings, the rest as errors), and the failed flow's PKCE cookie is expired on whatever response is returned.
 
 ### 3. Sign-in route
 
