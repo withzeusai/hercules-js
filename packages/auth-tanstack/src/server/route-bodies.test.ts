@@ -79,6 +79,20 @@ function expiresVerifier(response: Response): boolean {
   return response.headers.getSetCookie().some((h) => h.startsWith(`${VERIFIER_COOKIE}=;`));
 }
 
+/** No token, code, or verifier from the flow reached the log. */
+function expectNoSecretsLogged(log: { mock: { calls: unknown[][] } }): void {
+  const text = log.mock.calls.flat().map(String).join(" ");
+  for (const secret of [
+    "auth-code",
+    "test-verifier",
+    "access-token",
+    "id-token",
+    "refresh-token",
+  ]) {
+    expect(text).not.toContain(secret);
+  }
+}
+
 beforeAll(() => {
   process.env.HERCULES_AUTH_ISSUER_URL = "https://issuer.example.com";
   process.env.HERCULES_AUTH_CLIENT_ID = "test-client";
@@ -237,6 +251,7 @@ describe("handleCallbackInternal", () => {
       expect.stringContaining("(token_exchange_failed)"),
       spentCode,
     );
+    expectNoSecretsLogged(logged);
   });
 
   it("sends a failed token exchange with no return path home", async () => {
@@ -296,26 +311,64 @@ describe("handleCallbackInternal", () => {
     expect(expiresVerifier(response)).toBe(true);
   });
 
-  it("reports 500 when onSuccess throws and no error handling is configured", async () => {
+  it("sends a throwing onSuccess back into the app and keeps an earlier session", async () => {
     vi.mocked(oidc.authorizationCodeGrant).mockResolvedValue(
       tokenResponse() as unknown as Awaited<ReturnType<typeof oidc.authorizationCodeGrant>>,
     );
-    vi.spyOn(console, "error").mockImplementation(() => {});
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const earlierSession = "hercules_session.0=earlier-session";
+    const verifier = encodePkceState({ verifier: "test-verifier", returnPathname: "/orders" });
 
-    const response = await handleCallbackInternal(callbackRequest(), {
-      onSuccess: () => {
-        throw new Error("provisioning failed");
+    const response = await handleCallbackInternal(
+      callbackRequest({ cookie: `${earlierSession}; ${VERIFIER_COOKIE}=${verifier}` }),
+      {
+        onSuccess: () => {
+          throw new Error("provisioning failed");
+        },
       },
-    });
+    );
 
-    // Not recoverable by signing in again, so no redirect back into the app.
-    expect(response.status).toBe(500);
-    expect(await response.json()).toEqual({ error: "onSuccess failed" });
+    const location = locationOf(response);
+    expect(location.pathname).toBe("/orders");
+    expect(location.searchParams.get(AUTH_ERROR_PARAM)).toBe("on_success_failed");
+    expect(response.headers.get("Content-Type")).toBeNull();
     expect(expiresVerifier(response)).toBe(true);
+    // Neither a new session nor a sign-out: the earlier session is left as it was.
+    expect(response.headers.getSetCookie().some((h) => h.startsWith("hercules_session."))).toBe(
+      false,
+    );
+    expect(logged).toHaveBeenCalledWith(
+      expect.stringContaining("(on_success_failed)"),
+      expect.any(Error),
+    );
+    expectNoSecretsLogged(logged);
+  });
+
+  it("sends a session that cannot be sealed back into the app", async () => {
+    vi.mocked(oidc.authorizationCodeGrant).mockResolvedValue(
+      tokenResponse() as unknown as Awaited<ReturnType<typeof oidc.authorizationCodeGrant>>,
+    );
+    vi.stubEnv("HERCULES_AUTH_COOKIE_PASSWORD", "too-short");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const response = await handleCallbackInternal(callbackRequest());
+
+    const location = locationOf(response);
+    expect(location.pathname).toBe("/");
+    expect(location.searchParams.get(AUTH_ERROR_PARAM)).toBe("session_failed");
+    expect(expiresVerifier(response)).toBe(true);
+    expect(response.headers.getSetCookie().some((h) => h.startsWith("hercules_session."))).toBe(
+      false,
+    );
+    expect(logged).toHaveBeenCalledWith(
+      expect.stringContaining("(session_failed)"),
+      expect.any(Error),
+    );
+    expectNoSecretsLogged(logged);
   });
 });
 
-describe("handleCallbackInternal recoverable failures", () => {
+describe("handleCallbackInternal user-caused failures", () => {
   it("sends an unknown or expired sign-in back to / with a reason instead of JSON", async () => {
     // `curl /auth/callback?code=a&state=xyz` with no matching cookie.
     const response = await handleCallbackInternal(

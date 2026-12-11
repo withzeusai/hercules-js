@@ -49,10 +49,9 @@ export function handleSignInRoute(options?: HandleSignInOptions) {
  * cookies, and redirects the user to the resolved return path (anchored to the
  * callback's origin).
  *
- * When the user cancels at the provider or the sign-in can no longer be
- * completed (it expired, the callback URL was reloaded or bookmarked, or the
- * provider refused the code), the user is sent back into the app with `?auth_error=<reason>` instead of an
- * error body; see {@link HandleCallbackOptions.onError}.
+ * When the sign-in fails for any reason, the user is sent back into the app
+ * with `?auth_error=<reason>` instead of an error body; see
+ * {@link HandleCallbackOptions.onError}.
  *
  * @public
  */

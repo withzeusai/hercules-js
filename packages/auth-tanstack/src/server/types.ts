@@ -60,9 +60,11 @@ export interface HandleSignInOptions {
 /**
  * Why a callback failed, passed to {@link HandleCallbackOptions.onError}.
  *
- * The first five are recoverable: the user can simply sign in again, so by
- * default they send the user back into the app with the reason in the
- * `auth_error` query parameter (see {@link HandleCallbackOptions.onError}).
+ * By default every failure sends the user back into the app with the reason
+ * in the `auth_error` query parameter (see
+ * {@link HandleCallbackOptions.onError}), never to an error body. The first
+ * four are usually the user's own doing and are logged as warnings; the rest
+ * are logged as errors.
  *
  * - `access_denied`: the user cancelled or refused at the provider.
  * - `provider_error`: the provider returned another OAuth error instead of a
@@ -78,13 +80,9 @@ export interface HandleSignInOptions {
  *   second load presents a code the first already spent, and Hercules Auth
  *   then also revokes the tokens the first load received, so the user has to
  *   sign in again.
- *
- * The rest point at the app's own callback code or its configuration, where
- * signing in again would not help, and default to an HTTP 500 JSON response:
- *
  * - `on_success_failed`: {@link HandleCallbackOptions.onSuccess} threw (e.g.
  *   provisioning the user failed, or the app rejected them). Handle it in
- *   `onError` to show the user a page of your own.
+ *   `onError` to show the user a page of your own with the error's details.
  * - `session_failed`: the session could not be sealed (e.g. a missing or short
  *   cookie password).
  */
@@ -125,7 +123,7 @@ export interface HandleCallbackOptions {
    * provision the user). If it throws, the sign-in fails with reason
    * `on_success_failed`: no session is set, and the error is handled like any
    * other callback failure, through `onError`, `errorRedirectUrl`, or the
-   * default JSON 500.
+   * default redirect back into the app.
    */
   onSuccess?: (data: HandleAuthSuccessData) => void | Promise<void>;
   /**
@@ -137,14 +135,13 @@ export interface HandleCallbackOptions {
    * If both `onError` and `errorRedirectUrl` are provided, `onError` wins
    * and `errorRedirectUrl` is ignored.
    *
-   * Without either, a recoverable failure (see {@link CallbackErrorReason})
-   * redirects (302) back into the app: to the page the sign-in started from
+   * Without either, every failure (see {@link CallbackErrorReason}) redirects
+   * (302) back into the app: to the page the sign-in started from
    * (its `returnPathname`, anchored to the app's origin) when the flow's PKCE
    * cookie is readable, else to `/`, with `?auth_error=<reason>` appended so
    * the app can tell the user what happened. A guard that starts sign-in
    * automatically should skip doing so when `auth_error` is present, or a user
-   * who cancels is sent straight back to the provider. Other failures respond
-   * with a JSON `{ error }` body and HTTP 500.
+   * who cancels is sent straight back to the provider.
    *
    * Whatever responds, the failed flow's PKCE cookie is expired on it.
    */
