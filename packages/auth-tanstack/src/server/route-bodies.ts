@@ -482,6 +482,7 @@ export async function handleCallbackInternal(
       ...(domain ? { domain } : {}),
     },
     existingNames,
+    session.logoutGeneration,
   )) {
     headers.append("Set-Cookie", header);
   }

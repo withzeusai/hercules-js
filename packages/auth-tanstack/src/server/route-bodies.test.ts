@@ -9,7 +9,7 @@ import {
   PKCECookieMissingError,
 } from "./errors";
 import { buildRedirectUrl, handleCallbackInternal, handleSignInInternal } from "./route-bodies";
-import { logoutCookieHeaders, unsealSession } from "./session";
+import { logoutCookieHeaders, sessionChunkName, unsealSession } from "./session";
 
 vi.mock("openid-client", () => ({
   discovery: vi.fn(async () => ({ serverMetadata: () => ({}) })),
@@ -178,10 +178,11 @@ describe("handleCallbackInternal", () => {
       callbackRequest({ state, cookie: `${marker}; ${verifier}` }),
     );
     const cookies = response.headers.getSetCookie();
+    const chunk = sessionChunkName(0, marker.split("=")[1]);
     const sealed = cookies
-      .find((h) => h.startsWith("hercules_session.0="))!
+      .find((h) => h.startsWith(`${chunk}=`))!
       .split(";")[0]!
-      .slice("hercules_session.0=".length);
+      .slice(chunk.length + 1);
     expect((await unsealSession(sealed))?.logoutGeneration).toBe(marker.split("=")[1]);
     // A callback delivered after another tab logs out cannot restore the old marker.
     expect(cookies.some((h) => h.startsWith("hercules_session_logout="))).toBe(false);

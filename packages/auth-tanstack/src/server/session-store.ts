@@ -59,10 +59,16 @@ export async function writeSession(session: SessionData): Promise<void> {
     ...(domain ? { domain } : {}),
   };
 
-  chunks.forEach((chunk, index) => setCookie(sessionChunkName(index), chunk, options));
+  chunks.forEach((chunk, index) =>
+    setCookie(sessionChunkName(index, session.logoutGeneration), chunk, options),
+  );
 
   const existingNames = Object.keys(getCookies());
-  for (const name of staleSessionCookieNames(existingNames, chunks.length)) {
+  for (const name of staleSessionCookieNames(
+    existingNames,
+    chunks.length,
+    session.logoutGeneration,
+  )) {
     expireCookie(name, { secure, sameSite: sameSiteOption, domain });
   }
 
@@ -73,7 +79,7 @@ export async function writeSession(session: SessionData): Promise<void> {
   // Set-Cookie dedup (name+domain+path), so both headers survive.
   if (domain) {
     for (let index = 0; index < chunks.length; index++) {
-      const name = sessionChunkName(index);
+      const name = sessionChunkName(index, session.logoutGeneration);
       if (existingNames.includes(name)) {
         deleteCookie(name, { path: "/", secure, sameSite: sameSiteOption });
       }
