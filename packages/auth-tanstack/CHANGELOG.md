@@ -1,5 +1,15 @@
 # @usehercules/auth-tanstack
 
+## 1.3.0
+
+### Minor Changes
+
+- [#284](https://github.com/withzeusai/hercules-js/pull/284) [`d593acd`](https://github.com/withzeusai/hercules-js/commit/d593acd3ffd3887f47e08ab0a629efe270e98105) Thanks [@delbyte](https://github.com/delbyte)! - `handleCallbackRoute` no longer answers a failed sign-in with an HTTP 500 JSON body by default. A failed token exchange (`token_exchange_failed`), a throwing `onSuccess` (`on_success_failed`), and a session that could not be sealed (`session_failed`) now send the user back into the app with `?auth_error=<reason>`, like the other callback failures. A common cause of a failed token exchange is two overlapping loads of the callback URL, where the second presents a code the first already spent. `onError` and `errorRedirectUrl` still take precedence, the failures are still logged as errors, no session cookie is set, and a session from an earlier sign-in is left as it was.
+
+### Patch Changes
+
+- [#286](https://github.com/withzeusai/hercules-js/pull/286) [`d18dbe0`](https://github.com/withzeusai/hercules-js/commit/d18dbe02985ad9403e1795e6357baa28321e0b82) Thanks [@sam0x17](https://github.com/sam0x17)! - React sign-in can finish after a slow token exchange or backend confirmation, even after the retry button appears. Sign-out clears local authentication state before contacting the provider and clears the hosted app's login cookie. TanStack sign-out also cancels pending sign-ins and keeps delayed callbacks and refresh responses from restoring an old session.
+
 ## 1.2.0
 
 ### Minor Changes
