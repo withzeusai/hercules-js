@@ -1,4 +1,4 @@
-import { renderHook, waitFor, configure } from "@testing-library/react";
+import { act, renderHook, waitFor, configure } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useHerculesImpersonation } from "./impersonation";
 import {
@@ -74,6 +74,19 @@ describe("useHerculesImpersonation", () => {
     await waitFor(() => {
       expect(window.localStorage.getItem(storageKey)).toContain("session_1");
     });
+  });
+
+  it("clears the saved impersonation and uses normal signout when stopping", async () => {
+    mockAuthState.isAuthenticated = false;
+    rememberHerculesImpersonationSession(storageKey, "old_session");
+    const { result } = renderHook(() => useHerculesImpersonation());
+
+    await act(() => result.current.stopImpersonating());
+
+    expect(window.localStorage.getItem(storageKey)).toBeNull();
+    expect(result.current.sessionId).toBeNull();
+    expect(mockSignoutRedirect).toHaveBeenCalledOnce();
+    expect(mockGetEndSessionEndpoint).not.toHaveBeenCalled();
   });
 
   it("ignores stale stored impersonation after normal login", async () => {

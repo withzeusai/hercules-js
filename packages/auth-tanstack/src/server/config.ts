@@ -230,6 +230,8 @@ export async function getConfig(discover = client.discovery): Promise<client.Con
 export interface PkceState {
   verifier: string;
   returnPathname?: string;
+  /** The browser's logout generation when this sign-in began. */
+  logoutGeneration?: string;
   /**
    * The resolved `redirect_uri` sent in the authorization request. Sealed with
    * the flow so the callback can present the exact same value at the token
@@ -246,9 +248,10 @@ const pkceTextDecoder = new TextDecoder();
 
 /** Serialize a {@link PkceState} into a compact, cookie-safe string. */
 export function encodePkceState(state: PkceState): string {
-  const payload: { v: string; r?: string; u?: string } = { v: state.verifier };
+  const payload: { v: string; r?: string; u?: string; g?: string } = { v: state.verifier };
   if (state.returnPathname) payload.r = state.returnPathname;
   if (state.redirectUri) payload.u = state.redirectUri;
+  if (state.logoutGeneration !== undefined) payload.g = state.logoutGeneration;
   return toBase64Url(pkceTextEncoder.encode(JSON.stringify(payload)));
 }
 
@@ -268,12 +271,16 @@ export function decodePkceState(raw: string): PkceState | undefined {
       v?: unknown;
       r?: unknown;
       u?: unknown;
+      g?: unknown;
     } | null;
     if (decoded && typeof decoded.v === "string" && decoded.v) {
+      if (decoded.g !== undefined && (typeof decoded.g !== "string" || !decoded.g))
+        return undefined;
       return {
         verifier: decoded.v,
         returnPathname: typeof decoded.r === "string" ? decoded.r : undefined,
         redirectUri: typeof decoded.u === "string" ? decoded.u : undefined,
+        logoutGeneration: decoded.g,
       };
     }
   } catch {

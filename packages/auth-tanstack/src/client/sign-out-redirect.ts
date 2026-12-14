@@ -13,6 +13,20 @@ export function signOutFallback(returnTo: string | undefined, origin: string): s
 
 const END_SESSION_TIMEOUT_MS = 5000;
 
+/** Expire gate transactions, whose cookies are scoped to the dispatcher's callback path. */
+export async function clearLoginGate(): Promise<void> {
+  const response = await fetch("/_hercules/gate/callback/logout", {
+    method: "POST",
+    credentials: "same-origin",
+    redirect: "manual",
+    signal: AbortSignal.timeout(END_SESSION_TIMEOUT_MS),
+  });
+  // A self-hosted app may have no dispatcher. Its app action cleared the session.
+  if (!response.ok && response.status !== 404 && response.status !== 405) {
+    throw new Error("Sign-out could not finish. Please try again.");
+  }
+}
+
 /** Whether the app runs inside a frame. A cross-origin parent throws on access. */
 export function isFramed(): boolean {
   if (typeof window === "undefined") return false;

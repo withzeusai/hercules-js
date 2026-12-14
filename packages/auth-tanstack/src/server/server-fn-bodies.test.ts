@@ -29,10 +29,17 @@ vi.mock("openid-client", () => ({
   buildEndSessionUrl: vi.fn(),
 }));
 
-import { getCookies, getRequest } from "@tanstack/react-start/server";
+import { getCookies, getRequest, setCookie } from "@tanstack/react-start/server";
+import { buildAuthorizationUrl } from "openid-client";
 import { setAuthOptions } from "./auth-options";
+import { decodePkceState, pkceCookieName } from "./config";
 import { getResolvedSession } from "./session-context";
-import { authorizationParameters, checkRecentAuthBody, signOutBody } from "./server-fn-bodies";
+import {
+  authorizationParameters,
+  checkRecentAuthBody,
+  getSignInUrlBody,
+  signOutBody,
+} from "./server-fn-bodies";
 
 const FLOW = {
   redirectUri: "https://app.example.com/auth/callback",
@@ -140,6 +147,18 @@ describe("authorizationParameters", () => {
   });
 });
 
+it("binds a sign-in started from a server function to the current logout generation", async () => {
+  vi.mocked(getCookies).mockReturnValue({ hercules_session_logout: "after-logout" });
+  vi.mocked(getRequest).mockReturnValue(new Request("https://app.example.com/start"));
+  vi.mocked(buildAuthorizationUrl).mockReturnValueOnce(
+    new URL("https://issuer.example.com/authorize"),
+  );
+  await getSignInUrlBody();
+  const [name, value] = vi.mocked(setCookie).mock.calls[0]!;
+  expect(name).toBe(pkceCookieName("test-state"));
+  expect(decodePkceState(value)?.logoutGeneration).toBe("after-logout");
+});
+
 describe("checkRecentAuthBody", () => {
   it("reports fresh when auth_time is within maxAge", async () => {
     const authTime = Math.floor(Date.now() / 1000) - 60;
@@ -224,7 +243,7 @@ describe("signOutBody", () => {
       (error: unknown) => error,
     );
 
-    const headers = signOutHeaders(thrown);
+    const headers = signOutHeaders(thrown).filter((header) => header.includes("Max-Age=0"));
     // Deletion must carry the same Domain the session was set with, or the
     // browser treats it as a different cookie and the session survives — and a
     // host-only cookie from before the domain was configured needs its own
@@ -233,6 +252,34 @@ describe("signOutBody", () => {
     expect(headers.every((h) => h.startsWith("hercules_session.0=;"))).toBe(true);
     expect(headers.every((h) => h.includes("Max-Age=0"))).toBe(true);
     expect(headers.filter((h) => h.includes("Domain=.example.com"))).toHaveLength(1);
+  });
+
+  it("cancels pending callbacks and clears the host gate even without a readable session", async () => {
+    vi.stubEnv("HERCULES_AUTH_COOKIE_DOMAIN", ".example.com");
+    vi.mocked(getRequest).mockReturnValue(new Request("https://app.example.com/"));
+    vi.mocked(getCookies).mockReturnValue({
+      hercules_pkce_first: "verifier",
+      hercules_pkce_second: "another",
+      "__Host-hercules_gate": "gate",
+      preference: "keep",
+    });
+
+    const thrown = await signOutBody().catch((error: unknown) => error);
+    const headers = signOutHeaders(thrown).filter((header) => header.includes("Max-Age=0"));
+    expect(headers.map((header) => header.split("=")[0])).toEqual([
+      "hercules_pkce_first",
+      "hercules_pkce_second",
+      "__Host-hercules_gate",
+    ]);
+    expect(
+      headers.every(
+        (h) =>
+          h.includes("Path=/") &&
+          h.includes("Max-Age=0") &&
+          h.includes("Secure") &&
+          !h.includes("Domain="),
+      ),
+    ).toBe(true);
   });
 
   it("clears session cookies without a Domain attribute when none is configured", async () => {
@@ -244,7 +291,7 @@ describe("signOutBody", () => {
       (error: unknown) => error,
     );
 
-    const headers = signOutHeaders(thrown);
+    const headers = signOutHeaders(thrown).filter((header) => header.includes("Max-Age=0"));
     expect(headers).toHaveLength(1);
     expect(headers[0]).not.toContain("Domain=");
   });

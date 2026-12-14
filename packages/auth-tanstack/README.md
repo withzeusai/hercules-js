@@ -230,6 +230,12 @@ export const Route = createFileRoute("/logout")({
 });
 ```
 
+Sign-out clears the app's session and pending sign-in cookies. It leaves a
+random, HTTP-only cookie so the SDK can ignore a callback or refresh that
+arrives after sign-out. This cookie contains no credentials and expires 400 days
+after sign-out. If it expires or is cleared while a later session is active,
+the user needs to sign in again.
+
 **Where the user lands afterwards.** The SDK sends the app's origin as
 `post_logout_redirect_uri` (or `postLogoutRedirectUri` when configured, or
 `signOut({ returnTo })` when passed). OIDC RP-Initiated Logout requires that

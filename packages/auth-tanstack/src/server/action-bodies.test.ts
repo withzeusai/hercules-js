@@ -80,6 +80,18 @@ describe("getSignOutUrlBody", () => {
   // origin, so the trailing slash `new URL("/", origin)` produces is the
   // difference between coming back to the app and being stranded on the
   // provider's signed-out page.
+  it("bounds cold provider discovery so it cannot stall local cleanup", async () => {
+    await getSignOutUrlBody();
+    expect(client.discovery).toHaveBeenCalledWith(
+      expect.any(URL),
+      "test-client",
+      undefined,
+      undefined,
+      { timeout: 5 },
+    );
+    expect(clearSession).toHaveBeenCalledBefore(vi.mocked(client.discovery));
+  });
+
   it("sends the bare origin by default", async () => {
     await getSignOutUrlBody();
     expect(sentPostLogoutRedirectUri()).toBe("https://app.example.com");

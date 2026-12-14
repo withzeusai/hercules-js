@@ -1,3 +1,4 @@
+import { DEFAULT_SESSION_COOKIE_MAX_AGE, PKCE_COOKIE_PREFIX } from "./config";
 import { serializeCookie, type CookieOptions } from "./cookie-utils";
 import { fromBase64Url, toBase64Url } from "./encoding";
 
@@ -43,6 +44,8 @@ const textDecoder = new TextDecoder();
  * separately, keeping the sealed payload small.
  */
 export interface SessionData {
+  /** Browser logout generation when sign-in began. Absent before the first logout. */
+  logoutGeneration?: string;
   /** OAuth 2.0 access token. Always present. */
   accessToken: string;
   /** OIDC ID token (a JWT), when the provider returns one. */
@@ -146,9 +149,10 @@ export async function unsealSession(value: string): Promise<SessionData | null> 
   }
 }
 
-/** Cookie name for the Nth session chunk. */
-export function sessionChunkName(index: number): string {
-  return `${sessionCookieBase()}.${index}`;
+/** Each logout starts a new set of chunks, so a delayed response can't overwrite a later login. */
+export function sessionChunkName(index: number, generation?: string): string {
+  const base = sessionCookieBase();
+  return generation ? `${base}.g-${generation}.${index}` : `${base}.${index}`;
 }
 
 /** Split a sealed value into cookie-sized chunk values. */
@@ -160,26 +164,21 @@ export function chunkValue(value: string): string[] {
   return chunks;
 }
 
-function isWrittenChunk(name: string, writtenCount: number): boolean {
-  const base = sessionCookieBase();
-  if (!name.startsWith(`${base}.`)) return false;
-  const index = Number(name.slice(base.length + 1));
-  return Number.isInteger(index) && index >= 0 && index < writtenCount;
-}
-
-/**
- * From a set of existing cookie names, the session cookies that should be
- * expired after writing `writtenCount` fresh chunks: any chunk beyond the new
- * count, plus a legacy single cookie. Used to avoid stale chunks lingering.
- */
+/** Session chunks or legacy cookies present on this request that this write replaces. */
 export function staleSessionCookieNames(
   existingNames: readonly string[],
   writtenCount: number,
+  generation?: string,
 ): string[] {
   const base = sessionCookieBase();
+  const written = new Set(
+    Array.from({ length: writtenCount }, (_, i) => sessionChunkName(i, generation)),
+  );
   return existingNames.filter((name) => {
-    const isSessionCookie = name === base || name.startsWith(`${base}.`);
-    return isSessionCookie && !isWrittenChunk(name, writtenCount);
+    if (name === base) return true; // Legacy single cookie.
+    if (!name.startsWith(`${base}.`)) return false;
+    const suffix = name.slice(base.length + 1);
+    return /^(?:g-[A-Za-z0-9_-]{1,36}\.)?\d+$/.test(suffix) && !written.has(name);
   });
 }
 
@@ -220,15 +219,16 @@ export function serializeSessionCookies(
   value: string,
   options: CookieOptions,
   existingNames: readonly string[] = [],
+  generation?: string,
 ): string[] {
   const chunks = chunkValue(value);
   const headers = chunks.map((chunk, index) =>
-    serializeCookie(sessionChunkName(index), chunk, options),
+    serializeCookie(sessionChunkName(index, generation), chunk, options),
   );
 
   // Expire stale chunks with the same SameSite/Secure as the fresh write so the
   // deletion is accepted in the same (possibly cross-site) context.
-  const stale = staleSessionCookieNames(existingNames, chunks.length);
+  const stale = staleSessionCookieNames(existingNames, chunks.length, generation);
   headers.push(...expireCookieHeaders(stale, options));
 
   // When writing domain-scoped chunks, also expire host-only cookies carrying
@@ -238,7 +238,7 @@ export function serializeSessionCookies(
   if (options.domain) {
     const existing = new Set(existingNames);
     const shadowed = chunks
-      .map((_, index) => sessionChunkName(index))
+      .map((_, index) => sessionChunkName(index, generation))
       .filter((name) => existing.has(name));
     const { path, sameSite, secure } = options;
     headers.push(...expireCookieHeaders(shadowed, { path, sameSite, secure }));
@@ -247,22 +247,24 @@ export function serializeSessionCookies(
 }
 
 /**
- * Reassemble a sealed session value from parsed cookies, concatenating
- * `${SESSION_COOKIE}.0`, `.1`, … (or reading a legacy single cookie).
+ * Read the current generation's chunks first. Earlier SDK versions wrote to the
+ * unscoped names; readSession checks the sealed generation before accepting them.
  */
 export function deserializeSessionCookies(cookies: Record<string, string>): string | null {
+  const generation = logoutGeneration(cookies);
+  const scope =
+    generation && cookies[sessionChunkName(0, generation)] !== undefined ? generation : undefined;
   const parts: string[] = [];
   for (let i = 0; ; i++) {
-    const part = cookies[sessionChunkName(i)];
+    const part = cookies[sessionChunkName(i, scope)];
     if (part === undefined) break;
     parts.push(part);
   }
-  if (parts.length > 0) return parts.join("");
-  return cookies[sessionCookieBase()] ?? null;
+  return parts.length > 0 ? parts.join("") : (cookies[sessionCookieBase()] ?? null);
 }
 
 /**
- * Build `Set-Cookie` strings that expire every session cookie (all chunks).
+ * Build logout headers for session chunks, pending sign-ins, and the app login gate.
  *
  * Pass the `secure`/`sameSite` the session was set with so the deletion is
  * honored in the same context — a `SameSite=None; Secure` cookie set for an
@@ -274,9 +276,56 @@ export function clearSessionCookies(
   existingNames: readonly string[],
   options: Pick<CookieOptions, "secure" | "sameSite" | "domain"> = {},
 ): string[] {
-  const base = sessionCookieBase();
-  return expireCookieHeaders(
-    existingNames.filter((name) => name === base || name.startsWith(`${base}.`)),
-    options,
+  const headers = expireCookieHeaders(staleSessionCookieNames(existingNames, 0), options);
+  // Pending verifiers and the dispatcher gate belong only to this host, even
+  // when the app shares its session cookies across subdomains.
+  const pending = existingNames.filter((name) => name.startsWith(PKCE_COOKIE_PREFIX));
+  headers.push(
+    ...expireCookieHeaders(pending, { secure: options.secure, sameSite: options.sameSite }),
   );
+  if (existingNames.includes("__Host-hercules_gate")) {
+    headers.push(
+      ...expireCookieHeaders(["__Host-hercules_gate"], { secure: true, sameSite: "None" }),
+    );
+  }
+  return headers;
+}
+
+function logoutGenerationCookieName(): string {
+  return `${sessionCookieBase()}_logout`;
+}
+
+/** The app's logout marker contains no identity or credentials. */
+export function logoutGeneration(cookies: Readonly<Record<string, string>>): string | undefined {
+  const value = cookies[logoutGenerationCookieName()];
+  if (value === undefined) return undefined;
+  // A damaged marker still invalidates legacy sessions. Use a bounded,
+  // nonempty generation so the browser can complete a fresh sign-in.
+  return /^[A-Za-z0-9_-]{1,36}$/.test(value) ? value : "invalid";
+}
+
+export function logoutCookieHeaders(
+  existingNames: readonly string[],
+  options: Pick<CookieOptions, "secure" | "sameSite" | "domain">,
+): string[] {
+  const headers = clearSessionCookies(existingNames, options);
+  const name = logoutGenerationCookieName();
+  if (options.domain && existingNames.includes(name)) {
+    // A host cookie from before a shared session domain was configured could
+    // shadow the new generation on this host.
+    headers.push(
+      ...expireCookieHeaders([name], { secure: options.secure, sameSite: options.sameSite }),
+    );
+  }
+  // Only logout writes this cookie. Late callback and refresh responses carry
+  // the generation they started with and cannot reset it.
+  headers.push(
+    serializeCookie(name, crypto.randomUUID(), {
+      ...options,
+      path: "/",
+      httpOnly: true,
+      maxAge: DEFAULT_SESSION_COOKIE_MAX_AGE,
+    }),
+  );
+  return headers;
 }

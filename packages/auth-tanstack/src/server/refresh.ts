@@ -73,6 +73,7 @@ export async function performRefreshGrant(session: SessionData): Promise<Session
         : undefined;
 
   return {
+    logoutGeneration: session.logoutGeneration,
     accessToken: tokens.access_token,
     idToken: tokens.id_token ?? session.idToken,
     refreshToken: tokens.refresh_token ?? session.refreshToken,
@@ -191,7 +192,13 @@ export async function resolveLogoutLocation(
   idTokenHint?: string,
 ): Promise<string> {
   try {
-    const config = await getConfig();
+    const config = await getConfig(async (issuer, clientId, metadata, auth) => {
+      // Discovery is optional at logout. Bound the initial lookup, then leave
+      // the library's usual timeout in place on the cached configuration.
+      const discovered = await client.discovery(issuer, clientId, metadata, auth, { timeout: 5 });
+      discovered.timeout = undefined;
+      return discovered;
+    });
     if (config.serverMetadata().end_session_endpoint) {
       const parameters: Record<string, string> = {
         post_logout_redirect_uri: postLogoutRedirectUri,
