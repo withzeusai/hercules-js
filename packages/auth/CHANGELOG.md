@@ -1,5 +1,11 @@
 # @usehercules/auth
 
+## 1.3.3
+
+### Patch Changes
+
+- [#286](https://github.com/withzeusai/hercules-js/pull/286) [`d18dbe0`](https://github.com/withzeusai/hercules-js/commit/d18dbe02985ad9403e1795e6357baa28321e0b82) Thanks [@sam0x17](https://github.com/sam0x17)! - React sign-in can finish after a slow token exchange or backend confirmation, even after the retry button appears. Sign-out clears local authentication state before contacting the provider and clears the hosted app's login cookie. TanStack sign-out also cancels pending sign-ins and keeps delayed callbacks and refresh responses from restoring an old session.
+
 ## 1.3.2
 
 ### Patch Changes
