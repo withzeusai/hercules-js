@@ -1,5 +1,11 @@
 # @usehercules/auth
 
+## 1.3.4
+
+### Patch Changes
+
+- [#287](https://github.com/withzeusai/hercules-js/pull/287) [`a529c13`](https://github.com/withzeusai/hercules-js/commit/a529c13a7e73fe47ae220ed6b59832c8830940c5) Thanks [@sam0x17](https://github.com/sam0x17)! - Use `useAuth().signOutPending` to keep a sign-out button available if clearing the login cookie fails after the app session ends. The flag survives a reload when tab storage is available. TanStack clears the user and tokens when the app signs out. React also preserves the sign-in return path when a token refresh finishes during backend sync.
+
 ## 1.3.3
 
 ### Patch Changes
