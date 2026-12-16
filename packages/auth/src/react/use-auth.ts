@@ -2,7 +2,8 @@ import {
   useAuth as useOidcAuth,
   type AuthContextProps as OidcAuthContextProps,
 } from "react-oidc-context";
-import { useCallback, useMemo } from "react";
+import { useCallback, useContext, useMemo } from "react";
+import { HerculesAuthProviderContext } from "../internal/auth-context";
 
 export interface SigninOptions {
   /**
@@ -15,6 +16,8 @@ export interface SigninOptions {
 }
 
 export interface AuthContextProps extends OidcAuthContextProps {
+  /** Keep offering sign-out until it finishes, even after the local user is gone. */
+  signOutPending: boolean;
   signout: () => Promise<void>;
   signin: (options?: SigninOptions) => Promise<void>;
 }
@@ -22,14 +25,20 @@ export interface AuthContextProps extends OidcAuthContextProps {
 export function useAuth(): AuthContextProps {
   const auth = useOidcAuth();
 
+  const provider = useContext(HerculesAuthProviderContext);
+  const setSignOut = provider?.setSignOut;
   const { signoutRedirect, signinRedirect } = auth;
+  const signOutError = auth.error?.source === "signoutRedirect" ? auth.error : undefined;
   const signout = useCallback(async () => {
+    setSignOut?.({ pending: true });
     // react-oidc-context records navigator failures in auth.error and resolves
     // with null. Callers awaiting signout must also know when a retry is needed.
     if ((await signoutRedirect()) === null) {
       throw new Error("Sign-out could not finish. Please try again.");
     }
-  }, [signoutRedirect]);
+    // In a frame, success can leave this page mounted with the previous error.
+    setSignOut?.({ pending: false, resolvedError: signOutError });
+  }, [signoutRedirect, setSignOut, signOutError]);
 
   const signin = useCallback(
     async (options?: SigninOptions) => {
@@ -44,8 +53,10 @@ export function useAuth(): AuthContextProps {
   return useMemo(() => {
     return {
       ...auth,
+      error: auth.error === provider?.signOut.resolvedError ? undefined : auth.error,
+      signOutPending: provider?.signOut.pending ?? false,
       signout,
       signin,
     } satisfies AuthContextProps;
-  }, [auth, signout, signin]);
+  }, [auth, provider, signout, signin]);
 }

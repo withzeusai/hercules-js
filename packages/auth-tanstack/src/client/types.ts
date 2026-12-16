@@ -16,6 +16,8 @@ export interface AuthContextType {
   featureFlags: string[];
   impersonator: Impersonator | undefined;
   loading: boolean;
+  /** Keep offering Sign Out while cleanup is pending, even when `user` is null. */
+  signOutPending: boolean;
   /** Re-fetch auth state from the server. */
   getAuth: (options?: { ensureSignedIn?: boolean }) => Promise<void>;
   /** Refresh the session, returning `{ error }` on failure. */

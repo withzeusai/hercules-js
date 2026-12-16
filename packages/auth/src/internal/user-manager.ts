@@ -70,6 +70,19 @@ export class HerculesUserManager extends UserManager {
   // A retry may need the provider's session hint after the local user is gone.
   private pendingLogoutHint?: string;
 
+  // OIDC leaves callback state out of storage. A backend can refresh the token
+  // before the callback page reads its return path. Carry that state in memory
+  // only for refreshes of the user who supplied it.
+  private callback?: { refreshToken: string; subject: string; state: unknown };
+
+  override async storeUser(user: User | null): Promise<void> {
+    await super.storeUser(user);
+    this.callback =
+      user?.refresh_token && user.state !== undefined
+        ? { refreshToken: user.refresh_token, subject: user.profile.sub, state: user.state }
+        : undefined;
+  }
+
   override async signoutRedirect({
     redirectMethod,
     ...args
@@ -159,7 +172,16 @@ export class HerculesUserManager extends UserManager {
     if ((await this._loadUser())?.refresh_token !== args.state.refresh_token) {
       throw new Error("The session changed while refreshing.");
     }
-    const refreshed = new User({ ...args.state, ...response });
+    const callback = this.callback;
+    const refreshed = new User({
+      ...args.state,
+      ...response,
+      userState:
+        callback?.refreshToken === args.state.refresh_token &&
+        callback.subject === args.state.profile.sub
+          ? callback.state
+          : response.userState,
+    });
     await this.storeUser(refreshed);
     await this.events.load(refreshed);
     return refreshed;

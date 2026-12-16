@@ -55,6 +55,7 @@ interface ParsedToken {
  * (refreshing on every read) or never expire (handing out dead tokens).
  */
 export class TokenSource {
+  private generation = 0;
   private readonly stores = new Set<TokenStore>();
   private readonly emptyListeners = new Set<() => void>();
   private fetchPromise: Promise<SessionTokens> | null = null;
@@ -134,8 +135,10 @@ export class TokenSource {
   }
 
   private async request(action: () => Promise<SessionTokens>): Promise<SessionTokens> {
+    const generation = this.generation;
     const sentAt = Date.now();
     const tokens = await action();
+    if (generation !== this.generation) return { serverTime: tokens.serverTime };
     const receivedAt = Date.now();
     if (typeof tokens.serverTime === "number" && Number.isFinite(tokens.serverTime)) {
       // The server read its clock somewhere between send and receive; the
@@ -150,8 +153,10 @@ export class TokenSource {
     return tokens;
   }
 
-  /** Test/teardown helper: forget in-flight requests and the clock offset. */
+  /** Drop the session's tokens and ignore any late reads or refreshes. */
   reset(): void {
+    this.generation++;
+    for (const store of this.stores) store.clearToken();
     this.fetchPromise = null;
     this.refreshPromise = null;
     this.clockOffsetMs = 0;
@@ -167,6 +172,7 @@ export class TokenSource {
  * here is always the latest one the source returned.
  */
 export class TokenStore {
+  private generation = 0;
   private state: TokenState = { token: undefined, loading: false, error: null };
   private readonly serverSnapshot: TokenState = { token: undefined, loading: false, error: null };
 
@@ -277,6 +283,8 @@ export class TokenStore {
   }
 
   clearToken(): void {
+    this.generation++;
+    this.refreshPromise = null;
     this.setState({ token: undefined, error: null, loading: false });
     this.cancelRefresh();
   }
@@ -295,7 +303,9 @@ export class TokenStore {
 
   /** Get a guaranteed-fresh token, refreshing when expiring. */
   async getToken(): Promise<string | undefined> {
+    const generation = this.generation;
     const tokenData = await this.currentTokenData();
+    if (generation !== this.generation) return undefined;
     if (tokenData && !tokenData.isExpiring) return this.state.token;
     // Otherwise — expiring, absent, or opaque (unparseable, so freshness can't
     // be checked locally) — revalidate against the server rather than trusting a
@@ -305,7 +315,9 @@ export class TokenStore {
 
   /** Like {@link getToken} but also keeps the next refresh scheduled. */
   async getTokenSilently(): Promise<string | undefined> {
+    const generation = this.generation;
     const tokenData = await this.currentTokenData();
+    if (generation !== this.generation) return undefined;
     if (tokenData && !tokenData.isExpiring) {
       // A remount after every listener left (which cancels the timer) finds a
       // fresh token and nothing scheduled; queue the refresh again.
@@ -327,6 +339,7 @@ export class TokenStore {
   private async _refreshToken(silent: boolean): Promise<string | undefined> {
     if (this.refreshPromise) return this.refreshPromise;
 
+    const generation = this.generation;
     const previousToken = this.state.token;
     if (!silent) this.setState({ loading: true, error: null });
     else if (this.state.error) this.setState({ error: null });
@@ -342,6 +355,7 @@ export class TokenStore {
         const needsServerCheck = !previousToken || this.parseToken(previousToken) === null;
         if (silent && needsServerCheck) {
           tokens = await this.source.fetch();
+          if (generation !== this.generation) return undefined;
           const token = this.select(tokens);
           // Refresh only if the server has nothing, or returned a parseable
           // token that's already expiring. A server-returned opaque token is
@@ -355,9 +369,11 @@ export class TokenStore {
 
         // The source already handed the result to receive(); only the loading
         // flag this call raised is left to settle.
+        if (generation !== this.generation) return undefined;
         if (!silent) this.setState({ loading: false });
         return this.select(tokens);
       } catch (error) {
+        if (generation !== this.generation) return undefined;
         this.setState({
           loading: false,
           error: error instanceof Error ? error : new Error(String(error)),
@@ -365,7 +381,7 @@ export class TokenStore {
         this.scheduleRefresh();
         throw error;
       } finally {
-        this.refreshPromise = null;
+        if (generation === this.generation) this.refreshPromise = null;
       }
     })();
 

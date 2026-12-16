@@ -12,6 +12,17 @@ import { tokenSource } from "./tokenStore";
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+// The provider URL can contain an ID token. Only the fact that cleanup is
+// unfinished may survive a reload, scoped to this tab and app origin.
+const SIGN_OUT_PENDING = "hercules-auth-tanstack:signout-pending";
+
+interface PendingLogout {
+  userId: string | undefined;
+  sessionId: string | undefined;
+  url?: string;
+  attempt?: Promise<void>;
+}
+
 function getProps(auth: ClientUserInfo | NoUserInfo | undefined) {
   return {
     user: auth && "user" in auth ? auth.user : null,
@@ -46,89 +57,138 @@ export function HerculesAuthProvider({
   const [impersonator, setImpersonator] = useState<Impersonator | undefined>(initial.impersonator);
   const [loading, setLoading] = useState(!initialAuth);
 
-  const latestAuth = useRef(initial);
-  const pendingLogout = useRef<{
-    userId: string | undefined;
-    sessionId: string | undefined;
-    request: ReturnType<typeof getSignOutUrl>;
-  } | null>(null);
-
-  const apply = useCallback((auth: ClientUserInfo | NoUserInfo | undefined) => {
-    const props = getProps(auth);
-    // Seeing the local session disappear is expected after sign-out. A new
-    // authenticated session needs its own provider logout URL.
-    const pending = pendingLogout.current;
-    if (
-      pending &&
-      props.user &&
-      (props.user.id !== pending.userId ||
-        props.sessionId !== pending.sessionId ||
-        (!props.sessionId && !latestAuth.current.user))
-    ) {
-      pendingLogout.current = null;
+  const [signOutPending, setSignOutPending] = useState(false);
+  const markSignOut = useCallback((pending: boolean) => {
+    setSignOutPending(pending);
+    try {
+      if (pending) window.sessionStorage.setItem(SIGN_OUT_PENDING, "1");
+      else window.sessionStorage.removeItem(SIGN_OUT_PENDING);
+    } catch {
+      // Embedded apps can still retry in memory if browser storage is blocked.
     }
-    latestAuth.current = props;
-    setUser(props.user);
-    setSessionId(props.sessionId);
-    setOrganizationId(props.organizationId);
-    setRole(props.role);
-    setRoles(props.roles);
-    setPermissions(props.permissions);
-    setEntitlements(props.entitlements);
-    setFeatureFlags(props.featureFlags);
-    setImpersonator(props.impersonator);
   }, []);
 
+  const latestAuth = useRef(initial);
+  const logoutVersion = useRef(0);
+  const pendingLogout = useRef<PendingLogout | null>(null);
+
+  const apply = useCallback(
+    (auth: ClientUserInfo | NoUserInfo | undefined) => {
+      const props = getProps(auth);
+      // Seeing the local session disappear is expected after sign-out. A new
+      // authenticated session needs its own provider logout URL.
+      const pending = pendingLogout.current;
+      if (
+        pending &&
+        props.user &&
+        (props.user.id !== pending.userId ||
+          props.sessionId !== pending.sessionId ||
+          (!props.sessionId && !latestAuth.current.user))
+      ) {
+        pendingLogout.current = null;
+      }
+      if (props.user && !pendingLogout.current) markSignOut(false);
+      latestAuth.current = props;
+      setUser(props.user);
+      setSessionId(props.sessionId);
+      setOrganizationId(props.organizationId);
+      setRole(props.role);
+      setRoles(props.roles);
+      setPermissions(props.permissions);
+      setEntitlements(props.entitlements);
+      setFeatureFlags(props.featureFlags);
+      setImpersonator(props.impersonator);
+    },
+    [markSignOut],
+  );
+
   const getAuth = useCallback(async () => {
+    const version = logoutVersion.current;
     setLoading(true);
     try {
-      apply(await getAuthAction());
+      const auth = await getAuthAction();
+      if (version === logoutVersion.current) apply(auth);
     } catch {
-      apply({ user: null });
+      if (version === logoutVersion.current) apply({ user: null });
     } finally {
-      setLoading(false);
+      if (version === logoutVersion.current) setLoading(false);
     }
   }, [apply]);
 
   const refreshAuth = useCallback(async (): Promise<void | { error: string }> => {
+    const version = logoutVersion.current;
     setLoading(true);
     try {
-      apply(await refreshAuthAction());
+      const auth = await refreshAuthAction();
+      if (version === logoutVersion.current) apply(auth);
     } catch (error) {
       return error instanceof Error ? { error: error.message } : { error: String(error) };
     } finally {
-      setLoading(false);
+      if (version === logoutVersion.current) setLoading(false);
     }
   }, [apply]);
 
-  const signOut = useCallback(async ({ returnTo }: { returnTo?: string } = {}) => {
-    // The app action consumes the session and its ID token. Share its result
-    // across clicks and gate retries while the same sign-out is in progress.
-    const pending = (pendingLogout.current ??= {
-      userId: latestAuth.current.user?.id,
-      sessionId: latestAuth.current.sessionId,
-      request: getSignOutUrl({ data: returnTo === undefined ? {} : { returnTo } }),
-    });
-    let result;
-    try {
-      result = await pending.request;
-    } catch (error) {
-      if (pendingLogout.current === pending) pendingLogout.current = null;
-      throw error;
-    }
-    if (pendingLogout.current !== pending) return;
-    await clearLoginGate();
-    if (pendingLogout.current !== pending) return;
-    const destination = await resolveSignOutNavigation(result.url, window.location.origin);
-    if (pendingLogout.current === pending) {
-      window.location.href = destination;
-      pendingLogout.current = null;
-    }
-  }, []);
+  const signOut = useCallback(
+    ({ returnTo }: { returnTo?: string } = {}) => {
+      // The app action consumes the session and its ID token. Keep the URL
+      // for gate retries. Concurrent buttons also share the gate request.
+      const pending: PendingLogout = (pendingLogout.current ??= {
+        userId: latestAuth.current.user?.id,
+        sessionId: latestAuth.current.sessionId,
+      });
+      if (pending.attempt) return pending.attempt;
+      markSignOut(true);
+
+      const finish = async () => {
+        if (pending.url === undefined) {
+          const { url } = await getSignOutUrl({ data: returnTo === undefined ? {} : { returnTo } });
+          if (pendingLogout.current !== pending) return;
+          pending.url = url;
+          // The app session is gone, even if the separate gate request fails.
+          // An earlier auth or token read must not restore the old session.
+          logoutVersion.current++;
+          tokenSource.reset();
+          setLoading(false);
+          apply({ user: null });
+        }
+        await clearLoginGate();
+        if (pendingLogout.current !== pending) return;
+        const destination = await resolveSignOutNavigation(pending.url, window.location.origin);
+        if (pendingLogout.current === pending) {
+          window.location.href = destination;
+          pendingLogout.current = null;
+          markSignOut(false);
+        }
+      };
+      pending.attempt = finish().finally(() => {
+        pending.attempt = undefined;
+        if (pending.url === undefined && pendingLogout.current === pending) {
+          pendingLogout.current = null;
+        }
+      });
+      return pending.attempt;
+    },
+    [apply, markSignOut],
+  );
 
   // Initial fetch — skipped when auth was pre-loaded via a route loader.
   useEffect(() => {
+    // Read storage only after hydration. The server and first client render
+    // agree, and a signed-in page never inherits a previous session's retry.
+    try {
+      const entry = performance.getEntriesByType?.("navigation")[0];
+      if (!initial.user && entry && "type" in entry && entry.type === "reload") {
+        setSignOutPending(window.sessionStorage.getItem(SIGN_OUT_PENDING) === "1");
+      } else {
+        window.sessionStorage.removeItem(SIGN_OUT_PENDING);
+      }
+    } catch {
+      // Storage is optional.
+    }
     if (!initialAuth) void getAuth();
+    return () => {
+      pendingLogout.current = null;
+    };
     // Run once on mount; getAuth/initialAuth are stable for this purpose.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -148,10 +208,11 @@ export function HerculesAuthProvider({
       // signed-out user (public route, post sign-out, already-expired session)
       // would get `hasSession === false` and be reloaded on every focus.
       if (inFlight || !latestAuth.current.user || document.visibilityState !== "visible") return;
+      const session = latestAuth.current;
       inFlight = true;
       try {
         const hasSession = await checkSessionAction();
-        if (!hasSession) {
+        if (!hasSession && !pendingLogout.current && latestAuth.current === session) {
           // Reflect the expiry locally so the UI updates and the gate above
           // suppresses further checks even if we don't reload.
           apply({ user: null });
@@ -188,6 +249,7 @@ export function HerculesAuthProvider({
         featureFlags,
         impersonator,
         loading,
+        signOutPending,
         getAuth,
         refreshAuth,
         signOut,

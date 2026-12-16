@@ -7,7 +7,7 @@ import {
   useAuth,
 } from "react-oidc-context";
 import { InMemoryWebStorage, WebStorageStateStore, type UserManagerSettings } from "oidc-client-ts";
-import { HerculesAuthProviderContext } from "../internal/auth-context";
+import { HerculesAuthProviderContext, type SignOutState } from "../internal/auth-context";
 import { withRefreshLock } from "../internal/refresh-lock";
 import { HerculesUserManager } from "../internal/user-manager";
 import {
@@ -69,6 +69,21 @@ function getAuthStorage(): Storage {
   }
 }
 
+function resumeSignOut(key: string): boolean {
+  // Provider redirects start a new navigation. Only a reload resumes a retry.
+  try {
+    const [entry] = performance.getEntriesByType("navigation");
+    return (
+      entry !== undefined &&
+      "type" in entry &&
+      entry.type === "reload" &&
+      window.sessionStorage.getItem(key) === "1"
+    );
+  } catch {
+    return false;
+  }
+}
+
 function DefaultLoadingFallback() {
   return (
     <div
@@ -117,6 +132,11 @@ function AuthRecoveryGate({
   skipRecovery: boolean;
 }) {
   const { user, isLoading, signinSilent } = useAuth();
+  const { setSignOut } = useHerculesAuthProvider();
+  useEffect(() => {
+    // A newly loaded user supersedes any previous sign-out attempt.
+    if (user) setSignOut({ pending: false });
+  }, [user, setSignOut]);
   const userExpired = user?.expired === true;
   const hasAttempted = useRef(false);
   const signinSilentRef = useRef(signinSilent);
@@ -214,6 +234,19 @@ export function HerculesAuthProvider({
     };
   });
 
+  const pendingKey = `hercules-auth:signout-pending:${userManager.settings.authority}:${userManager.settings.client_id}`;
+  const [signOut, setSignOut] = useState<SignOutState>(() => ({
+    pending: resumeSignOut(pendingKey),
+  }));
+  useEffect(() => {
+    try {
+      if (signOut.pending) window.sessionStorage.setItem(pendingKey, "1");
+      else window.sessionStorage.removeItem(pendingKey);
+    } catch {
+      // Storage can be unavailable in a frame. This page can still retry.
+    }
+  }, [pendingKey, signOut.pending]);
+
   useEffect(() => {
     if (automaticSilentRenewExplicit) {
       userManager.startSilentRenew();
@@ -268,7 +301,9 @@ export function HerculesAuthProvider({
   }, [userManager, automaticSilentRenewExplicit]);
 
   return (
-    <HerculesAuthProviderContext.Provider value={{ userManager, impersonationStorageKey }}>
+    <HerculesAuthProviderContext.Provider
+      value={{ userManager, impersonationStorageKey, signOut, setSignOut }}
+    >
       <ReactAuthProvider userManager={userManager} {...DEFAULT_AUTH_CONFIG} {...props}>
         <HerculesImpersonationHandoff storageKey={impersonationStorageKey} />
         <AuthRecoveryGate
