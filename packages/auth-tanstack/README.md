@@ -180,12 +180,18 @@ export const Route = createFileRoute("/dashboard")({
 import { useAuth } from "@usehercules/auth-tanstack/client";
 
 function ProfileButton() {
-  const { user, loading, signOut } = useAuth();
+  const { user, loading, signOut, signOutPending } = useAuth();
   if (loading) return <span>Loading…</span>;
-  if (!user) return <a href="/auth/sign-in">Sign in</a>;
-  return <button onClick={() => signOut()}>Sign out ({user.email})</button>;
+  if (!user && !signOutPending) return <a href="/auth/sign-in">Sign in</a>;
+  return (
+    <button onClick={() => signOut().catch(() => alert("Please try signing out again."))}>
+      Sign out{user && ` (${user.email})`}
+    </button>
+  );
 }
 ```
+
+The app session can end before the login gate clears its cookie. If `signOut()` rejects, keep offering Sign out while `signOutPending` is true. A reload can restore the retry from tab storage. Only the flag is saved. Continue to use `user` to decide whether to show private data.
 
 With `useAuth({ ensureSignedIn: true })` the hook re-fetches auth once when there is no user. It does not itself redirect, so `user` stays nullable even after `loading` settles — gate on `loading` and send signed-out users to sign-in yourself.
 

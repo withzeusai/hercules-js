@@ -79,6 +79,28 @@ describe("TokenStore", () => {
     expect(accessStore.parseToken("opaque")).toBeNull();
   });
 
+  it("does not start a refresh when sign-out interrupts a token read", async () => {
+    const reading = idStore.getTokenSilently();
+    source.reset();
+    expect(await reading).toBeUndefined();
+    expect(fetchTokens).not.toHaveBeenCalled();
+    expect(refreshTokens).not.toHaveBeenCalled();
+  });
+
+  it("does not retry a stale empty read against a replacement session", async () => {
+    const late = Promise.withResolvers<SessionTokens>();
+    fetchTokens.mockReturnValueOnce(late.promise);
+    const reading = accessStore.getTokenSilently();
+    await vi.waitFor(() => expect(fetchTokens).toHaveBeenCalledOnce());
+    source.reset();
+    const replacement = await accessStore.getTokenSilently();
+    late.resolve(tokens({ accessToken: undefined }));
+    expect(await reading).toBeUndefined();
+    expect(refreshTokens).not.toHaveBeenCalled();
+    expect(replacement).toBeTruthy();
+    expect(accessStore.getSnapshot().token).toBe(replacement);
+  });
+
   it("returns a valid fetched token without refreshing", async () => {
     const fetched = tokens();
     fetchTokens.mockResolvedValue(fetched);

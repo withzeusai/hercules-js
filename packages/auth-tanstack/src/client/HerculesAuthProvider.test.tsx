@@ -15,7 +15,7 @@ const actions = vi.hoisted(() => ({
 vi.mock("../server/actions", () => actions);
 
 import { HerculesAuthProvider, useAuth } from "./HerculesAuthProvider";
-import { tokenSource } from "./tokenStore";
+import { idTokenStore, tokenSource, tokenStore } from "./tokenStore";
 
 const SIGNED_IN: ClientUserInfo = {
   user: {
@@ -101,13 +101,14 @@ describe("HerculesAuthProvider when a token read comes back empty", () => {
 describe("HerculesAuthProvider sign-out", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    window.sessionStorage.clear();
     vi.unstubAllGlobals();
   });
 
-  function renderSignedIn() {
+  function renderAuth(initialAuth: ClientUserInfo | { user: null } = SIGNED_IN) {
     return renderHook(() => useAuth(), {
       wrapper: ({ children }) => (
-        <HerculesAuthProvider initialAuth={SIGNED_IN}>{children}</HerculesAuthProvider>
+        <HerculesAuthProvider initialAuth={initialAuth}>{children}</HerculesAuthProvider>
       ),
     });
   }
@@ -116,7 +117,7 @@ describe("HerculesAuthProvider sign-out", () => {
     const gate = vi.fn(async () => new Response(null, { status: 503 }));
     vi.stubGlobal("fetch", gate);
     actions.getSignOutUrl.mockResolvedValueOnce({ url: "https://issuer.example/end" });
-    const { result } = renderSignedIn();
+    const { result } = renderAuth();
 
     await act(async () => {
       await expect(result.current.signOut()).rejects.toThrow("Sign-out could not finish");
@@ -124,6 +125,159 @@ describe("HerculesAuthProvider sign-out", () => {
     });
     expect(actions.getSignOutUrl).toHaveBeenCalledOnce();
     expect(gate).toHaveBeenCalledTimes(2);
+    expect(result.current.user).toBeNull();
+    expect(result.current.signOutPending).toBe(true);
+  });
+
+  it("offers a retry after a reload without persisting the provider URL or signing out automatically", async () => {
+    const gate = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", gate);
+    actions.getSignOutUrl
+      .mockResolvedValueOnce({ url: "https://issuer.example/end?id_token_hint=private" })
+      .mockResolvedValueOnce({ url: window.location.href });
+    const first = renderAuth();
+    await act(async () => {
+      await expect(first.result.current.signOut()).rejects.toThrow();
+    });
+    first.unmount();
+    expect(Object.values(window.sessionStorage)).toEqual(["1"]);
+    vi.stubGlobal("performance", { getEntriesByType: () => [{ type: "reload" }] });
+    const reload = renderAuth({ user: null });
+    expect(reload.result.current.user).toBeNull();
+    expect(reload.result.current.signOutPending).toBe(true);
+    expect(gate).toHaveBeenCalledOnce();
+    await act(async () => reload.result.current.signOut());
+    expect(gate).toHaveBeenCalledTimes(2);
+    expect(reload.result.current.signOutPending).toBe(false);
+    expect(window.sessionStorage.length).toBe(0);
+    expect(actions.getSignOutUrl).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves a fresh navigation signed out after an abandoned retry", async () => {
+    const first = renderWithFailingGate();
+    await act(async () => {
+      await expect(first.result.current.signOut()).rejects.toThrow();
+    });
+    first.unmount();
+    vi.stubGlobal("performance", { getEntriesByType: () => [{ type: "navigate" }] });
+    const fresh = renderAuth({ user: null });
+    expect(fresh.result.current.signOutPending).toBe(false);
+    expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it("shares a gate request between simultaneous clicks", async () => {
+    const { result, fetch } = renderWithFailingGate();
+    await act(async () => {
+      const outcomes = await Promise.allSettled([
+        result.current.signOut(),
+        result.current.signOut(),
+      ]);
+      expect(outcomes.map((x) => x.status)).toEqual(["rejected", "rejected"]);
+    });
+    expect(actions.getSignOutUrl).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(result.current.signOutPending).toBe(true);
+  });
+
+  it("discards cached and in-flight tokens when the app session ends", async () => {
+    const { result } = renderWithFailingGate();
+    const tokens = { accessToken: "old-access", idToken: "old-id", serverTime: Date.now() };
+    actions.getSessionTokensAction.mockResolvedValueOnce(tokens);
+    await tokenSource.fetch();
+    expect(idTokenStore.getSnapshot().token).toEqual("old-id");
+    const late = Promise.withResolvers<typeof tokens>();
+    actions.refreshSessionTokensAction.mockReturnValueOnce(late.promise);
+    const refreshing = tokenStore.refreshToken();
+    await act(async () => {
+      await expect(result.current.signOut()).rejects.toThrow();
+    });
+    expect(idTokenStore.getSnapshot().token).toBeUndefined();
+    expect(tokenStore.getSnapshot().token).toBeUndefined();
+    actions.getSessionTokensAction.mockResolvedValueOnce({
+      ...tokens,
+      accessToken: "new-access",
+      idToken: "new-id",
+    });
+    await tokenSource.fetch();
+    late.resolve(tokens);
+    expect(await refreshing).toBeUndefined();
+    expect(idTokenStore.getSnapshot().token).toBe("new-id");
+    expect(tokenStore.getSnapshot().token).toBe("new-access");
+  });
+
+  it("ignores a delayed expiry check while sign-out is in progress", async () => {
+    const check = Promise.withResolvers<boolean>();
+    actions.checkSessionAction.mockReturnValueOnce(check.promise);
+    const expired = vi.fn();
+    const { result } = renderHook(() => useAuth(), {
+      wrapper: ({ children }) => (
+        <HerculesAuthProvider initialAuth={SIGNED_IN} onSessionExpired={expired}>
+          {children}
+        </HerculesAuthProvider>
+      ),
+    });
+    window.dispatchEvent(new Event("focus"));
+    expect(actions.checkSessionAction).toHaveBeenCalledOnce();
+    const action = Promise.withResolvers<{ url: string }>();
+    actions.getSignOutUrl.mockReturnValueOnce(action.promise);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 503 })),
+    );
+    await act(async () => {
+      const logout = result.current.signOut();
+      check.resolve(false);
+      await check.promise;
+      action.resolve({ url: window.location.href });
+      await expect(logout).rejects.toThrow();
+    });
+    expect(expired).not.toHaveBeenCalled();
+    expect(result.current.signOutPending).toBe(true);
+  });
+
+  it("exposes the retry before the app action completes and drops it for a new session", async () => {
+    const response = Promise.withResolvers<{ url: string }>();
+    actions.getSignOutUrl.mockReturnValueOnce(response.promise);
+    const first = renderAuth();
+    let logout!: Promise<void>;
+    act(() => {
+      logout = first.result.current.signOut();
+    });
+    expect(first.result.current.signOutPending).toBe(true);
+    expect(Object.values(window.sessionStorage)).toEqual(["1"]);
+    first.unmount();
+    const replacement = renderAuth({ ...SIGNED_IN, sessionId: "other" });
+    expect(replacement.result.current.signOutPending).toBe(false);
+    expect(window.sessionStorage.length).toBe(0);
+    response.reject(new Error("offline"));
+    await expect(logout).rejects.toThrow("offline");
+  });
+
+  it("shares the retry across controls when storage is blocked", async () => {
+    vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    const gate = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", gate);
+    actions.getSignOutUrl.mockResolvedValueOnce({ url: window.location.href });
+    const { result } = renderHook(() => [useAuth(), useAuth()] as const, {
+      wrapper: ({ children }) => (
+        <HerculesAuthProvider initialAuth={SIGNED_IN}>{children}</HerculesAuthProvider>
+      ),
+    });
+    await act(async () => {
+      await expect(result.current[0].signOut()).rejects.toThrow();
+    });
+    expect(result.current[1].signOutPending).toBe(true);
+    expect(result.current[1].user).toBeNull();
+    await act(async () => result.current[1].signOut());
+    expect(result.current[0].signOutPending).toBe(false);
   });
 
   function renderWithFailingGate() {
@@ -138,8 +292,8 @@ describe("HerculesAuthProvider sign-out", () => {
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
       .mockImplementation(async () => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetch);
-    const { result } = renderSignedIn();
-    return { result, fetch, provider };
+    const { result, unmount } = renderAuth();
+    return { result, unmount, fetch, provider };
   }
 
   it.each([
@@ -160,6 +314,7 @@ describe("HerculesAuthProvider sign-out", () => {
         await result.current.refreshAuth();
       });
       expect(result.current.sessionId).toBe("session_2");
+      expect(result.current.signOutPending).toBe(false);
     }
     actions.getAuthAction.mockResolvedValueOnce({ user: null });
     await act(async () => {
@@ -193,6 +348,8 @@ describe("HerculesAuthProvider sign-out", () => {
       response.resolve(SIGNED_IN);
       await refreshing;
     });
+    expect(result.current.user).toBeNull();
+    expect(result.current.signOutPending).toBe(true);
     await act(async () => {
       await result.current.signOut();
     });
@@ -201,12 +358,19 @@ describe("HerculesAuthProvider sign-out", () => {
   });
 
   it("ignores a logout URL prepared after a different session takes over", async () => {
-    const { result } = renderSignedIn();
+    const { result } = renderAuth();
+    const check = Promise.withResolvers<boolean>();
+    actions.checkSessionAction.mockReturnValueOnce(check.promise);
+    window.dispatchEvent(new Event("focus"));
+    expect(actions.checkSessionAction).toHaveBeenCalledOnce();
     const fetch = vi.fn(async () => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetch);
     const response = Promise.withResolvers<{ url: string }>();
     actions.getSignOutUrl.mockReturnValueOnce(response.promise);
-    const signingOut = result.current.signOut();
+    let signingOut!: Promise<void>;
+    act(() => {
+      signingOut = result.current.signOut();
+    });
 
     actions.getAuthAction.mockResolvedValueOnce({ ...SIGNED_IN, sessionId: "session_2" });
     await act(async () => {
@@ -215,18 +379,22 @@ describe("HerculesAuthProvider sign-out", () => {
     expect(result.current.sessionId).toBe("session_2");
     const before = window.location.href;
     await act(async () => {
+      check.resolve(false);
+      await check.promise;
       response.resolve({ url: "#obsolete" });
       await signingOut;
     });
     expect(fetch).not.toHaveBeenCalled();
     expect(window.location.href).toBe(before);
+    expect(result.current.sessionId).toBe("session_2");
+    expect(result.current.signOutPending).toBe(false);
   });
 
   it("keeps the current page and allows retry when the app action fails", async () => {
     actions.getSignOutUrl.mockRejectedValueOnce(new Error("network unavailable"));
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
-    const { result } = renderSignedIn();
+    const { result } = renderAuth();
     await act(async () => {
       await expect(result.current.signOut()).rejects.toThrow("network unavailable");
     });

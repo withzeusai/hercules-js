@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState, useRef, useCallback } from "react";
-import { useAuth, hasAuthParams, type ErrorContext } from "react-oidc-context";
+import { hasAuthParams, type ErrorContext } from "react-oidc-context";
+import { useAuth } from "./use-auth";
 import { ConvexError } from "convex/values";
 
 const DEFAULT_TIMEOUT_MS = 20000; // 20 second timeout

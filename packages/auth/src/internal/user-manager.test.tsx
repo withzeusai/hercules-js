@@ -341,6 +341,36 @@ describe("HerculesUserManager signoutRedirect", () => {
     expect(await manager.getUser()).toBeNull();
   });
 
+  it("keeps callback state through token rotation only in this sign-in", async () => {
+    const { manager } = fixture({
+      metadata: { issuer: AUTHORITY, token_endpoint: `${AUTHORITY}/token` },
+    });
+    let rotation = 0;
+    stubProviderFetch(async () =>
+      Response.json({
+        access_token: "rotated",
+        token_type: "Bearer",
+        refresh_token: `rotated-${++rotation}`,
+      }),
+    );
+    const state = { returnTo: "/notes/1?q=hello#section" };
+    await manager.storeUser(new User({ ...user(), userState: state }));
+    expect((await manager.getUser())?.state).toBeUndefined();
+    expect((await manager.signinSilent())?.state).toEqual(state);
+    expect((await manager.signinSilent())?.state).toEqual(state);
+    expect((await manager.getUser())?.state).toBeUndefined();
+
+    // A new login in a second tab replaces the persisted session.
+    const other = fixture({ userStore: manager.settings.userStore });
+    await other.manager.storeUser(user());
+    expect((await manager.signinSilent())?.state).toBeUndefined();
+
+    await manager.storeUser(new User({ ...user(), userState: state }));
+    await manager.removeUser();
+    await manager.storeUser(user());
+    expect((await manager.signinSilent())?.state).toBeUndefined();
+  });
+
   it("a refresh that arrives after logout cannot restore the session", async () => {
     const { manager } = fixture({
       metadata: { issuer: AUTHORITY, token_endpoint: `${AUTHORITY}/token` },
