@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -13,6 +13,14 @@ import {
 import { appRoot, lib } from "./testing";
 
 const none: ReadonlySet<string> = new Set();
+
+/** Writes each file under `dir`, creating its directories. */
+function writeFiles(dir: string, files: Record<string, string>): void {
+  for (const [name, contents] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    writeFileSync(path.join(dir, name), contents);
+  }
+}
 
 describe("packageNameOf", () => {
   it.each([
@@ -91,6 +99,47 @@ describe("dependenciesToPrebundle", () => {
       },
     );
     expect(dependenciesToPrebundle(root, none)).toEqual([]);
+  });
+
+  it("leaves out a package whose entry requires a file it does not ship", () => {
+    // The shape of tesseract.js-core 7: `./tesseract-core.asm` is in no published version.
+    const root = appRoot({ "tesseract.js-core": "*", "require-condition": "*" });
+    writeFiles(path.join(root, "node_modules/tesseract.js-core"), {
+      "package.json": JSON.stringify({ main: "index.js" }),
+      "index.js":
+        "module.exports = typeof WebAssembly === 'object'\n  ? require('./tesseract-core')\n  : require('./tesseract-core.asm');",
+      "tesseract-core.js": "",
+    });
+    writeFiles(path.join(root, "node_modules/require-condition"), {
+      "package.json": JSON.stringify({
+        exports: { ".": { import: "./index.mjs", require: "./index.cjs" } },
+      }),
+      "index.mjs": "",
+      "index.cjs": 'module.exports = require( "../lib/gone.js" );',
+    });
+    expect(dependenciesToPrebundle(root, none)).toEqual([]);
+  });
+
+  it("keeps a package whose entry requires only files it ships", () => {
+    const root = appRoot({ "cjs-lib": "*", "esm-lib": "*" });
+    writeFiles(path.join(root, "node_modules/cjs-lib"), {
+      "package.json": JSON.stringify({ main: "lib/index" }),
+      "lib/index.js": [
+        'require("./util"); require("../data.json"); require("./dir"); require("bare");',
+        '// const old = require("./removed");',
+        '/* require("./removed") */',
+        'const template = `require("./${name}")`;',
+      ].join("\n"),
+      "lib/util.js": "",
+      "lib/dir/index.js": "",
+      "data.json": "{}",
+    });
+    // Import-like text in a string, as in @babel/parser's error messages, is not an import.
+    writeFiles(path.join(root, "node_modules/esm-lib"), {
+      "package.json": JSON.stringify({ module: "index.mjs" }),
+      "index.mjs": "export const message = 'Only `import x from \"./module\"` is valid.';",
+    });
+    expect(dependenciesToPrebundle(root, none)).toEqual(["cjs-lib", "esm-lib"]);
   });
 
   it("leaves out the names the caller never bundles", () => {
