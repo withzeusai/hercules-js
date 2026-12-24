@@ -103,26 +103,32 @@ describe("dependenciesToPrebundle", () => {
 
   it("leaves out a package whose entry requires a file it does not ship", () => {
     // The shape of tesseract.js-core 7: `./tesseract-core.asm` is in no published version.
-    const root = appRoot({ "tesseract.js-core": "*", "require-condition": "*" });
+    const root = appRoot({ "tesseract.js-core": "*", "broken-conditions": "*" });
     writeFiles(path.join(root, "node_modules/tesseract.js-core"), {
       "package.json": JSON.stringify({ main: "index.js" }),
       "index.js":
         "module.exports = typeof WebAssembly === 'object'\n  ? require('./tesseract-core')\n  : require('./tesseract-core.asm');",
       "tesseract-core.js": "",
     });
-    writeFiles(path.join(root, "node_modules/require-condition"), {
+    writeFiles(path.join(root, "node_modules/broken-conditions"), {
       "package.json": JSON.stringify({
-        exports: { ".": { import: "./index.mjs", require: "./index.cjs" } },
+        exports: { ".": { require: "./index.cjs", default: "./main.cjs" } },
       }),
-      "index.mjs": "",
       "index.cjs":
         'const url = "https://example.com"; module.exports = require( "../lib/gone.js" );',
+      "main.cjs": 'module.exports = require("./gone");',
     });
     expect(dependenciesToPrebundle(root, none)).toEqual([]);
   });
 
   it("keeps a package whose entry requires only files it ships", () => {
-    const root = appRoot({ "browser-mapped": "*", "cjs-lib": "*", "esm-lib": "*" });
+    const root = appRoot({
+      "browser-entry": "*",
+      "browser-mapped": "*",
+      "cjs-lib": "*",
+      "esm-lib": "*",
+      "require-condition": "*",
+    });
     writeFiles(path.join(root, "node_modules/cjs-lib"), {
       "package.json": JSON.stringify({ main: "lib/index" }),
       "lib/index.js": [
@@ -151,12 +157,31 @@ describe("dependenciesToPrebundle", () => {
       "index.js": 'require("./server-only"); require("./lib/node.js"); require("./worker");',
       "lib/browser.js": "",
     });
+    // The optimizer loads `browser.js` or `index.mjs`, so a broken Node entry does not matter.
+    writeFiles(path.join(root, "node_modules/browser-entry"), {
+      "package.json": JSON.stringify({ main: "index.js", browser: "browser.js" }),
+      "index.js": 'require("./server-only");',
+      "browser.js": "",
+    });
+    writeFiles(path.join(root, "node_modules/require-condition"), {
+      "package.json": JSON.stringify({
+        exports: { ".": { import: "./index.mjs", require: "./index.cjs" } },
+      }),
+      "index.mjs": "",
+      "index.cjs": 'module.exports = require("../lib/gone.js");',
+    });
     // Import-like text in a string, as in @babel/parser's error messages, is not an import.
     writeFiles(path.join(root, "node_modules/esm-lib"), {
       "package.json": JSON.stringify({ module: "index.mjs" }),
       "index.mjs": "export const message = 'Only `import x from \"./module\"` is valid.';",
     });
-    expect(dependenciesToPrebundle(root, none)).toEqual(["browser-mapped", "cjs-lib", "esm-lib"]);
+    expect(dependenciesToPrebundle(root, none)).toEqual([
+      "browser-entry",
+      "browser-mapped",
+      "cjs-lib",
+      "esm-lib",
+      "require-condition",
+    ]);
   });
 
   it("leaves out the names the caller never bundles", () => {

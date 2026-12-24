@@ -214,7 +214,7 @@ function resolves(file: string, browserMapped: ReadonlySet<string>): boolean {
 }
 
 /**
- * Whether a root entry file requires a relative file the package does not
+ * Whether every root entry file requires a relative file the package does not
  * ship. `tesseract.js-core` requires `./tesseract-core.asm`, which no
  * published version contains. One import the optimizer cannot resolve fails
  * the whole run, so a dependency the app never imports would crash the dev
@@ -224,9 +224,10 @@ function resolves(file: string, browserMapped: ReadonlySet<string>): boolean {
  * without a build step is where such a path survives; an ES module entry is
  * almost always build output whose imports were resolved, and matching
  * `import` syntax also matches import-like text inside strings, as in
- * `@babel/parser`'s error messages. The entry of every export condition is
- * read, and a missing file deeper in the package still fails the run. A
- * path the `browser` field remaps or disables, such as
+ * `@babel/parser`'s error messages. The entries are those of every export
+ * condition and a `browser` string, and the package is dropped only when none
+ * of them works, so whichever one the optimizer picks would fail. A missing
+ * file deeper in the package still fails the run. A path the `browser` field remaps or disables, such as
  * `{ "./server-only.js": false }`, resolves for the optimizer even when the
  * file is missing.
  */
@@ -237,7 +238,9 @@ function requiresMissingFile(
 ): boolean {
   const browserMapped = browserMappedFiles(manifest, packageDir);
   // Conditions often name one file several times, as lucide-react's `node` and `require` do.
-  return [...new Set(entries)].some((entry) => {
+  const candidates = new Set(entries);
+  if (typeof manifest.browser === "string") candidates.add(manifest.browser);
+  return [...candidates].every((entry) => {
     const file = existingFile(path.join(packageDir, entry));
     if (!file) return false;
     return relativeRequires(file).some(
