@@ -205,15 +205,30 @@ function relativeRequires(file: string): string[] {
  * almost always build output whose imports were resolved, and matching
  * `import` syntax also matches import-like text inside strings, as in
  * `@babel/parser`'s error messages. The entry of every export condition is
- * read, and a missing file deeper in the package still fails the run.
+ * read, and a missing file deeper in the package still fails the run. A
+ * path the `browser` field remaps or disables, such as
+ * `{ "./server-only.js": false }`, resolves for the optimizer even when the
+ * file is missing.
  */
-function requiresMissingFile(packageDir: string, entries: readonly string[]): boolean {
+function requiresMissingFile(
+  manifest: Manifest,
+  packageDir: string,
+  entries: readonly string[],
+): boolean {
+  const browserMapped = new Set(
+    manifest.browser && typeof manifest.browser === "object"
+      ? Object.keys(manifest.browser).map((key) => path.join(packageDir, key))
+      : [],
+  );
+  const resolves = (file: string) =>
+    existingFile(file) !== undefined ||
+    RESOLVE_EXTENSIONS.some((extension) => browserMapped.has(file + extension));
   // Conditions often name one file several times, as lucide-react's `node` and `require` do.
   return [...new Set(entries)].some((entry) => {
     const file = existingFile(path.join(packageDir, entry));
     if (!file) return false;
     return relativeRequires(file).some(
-      (specifier) => !existingFile(path.resolve(path.dirname(file), specifier)),
+      (specifier) => !resolves(path.resolve(path.dirname(file), specifier)),
     );
   });
 }
@@ -266,7 +281,9 @@ export function dependenciesToPrebundle(root: string, never: ReadonlySet<string>
     if (!manifest) return false;
     const entries = jsRootEntries(manifest, packageDir);
     return (
-      entries.length > 0 && !hasNativeAddon(manifest) && !requiresMissingFile(packageDir, entries)
+      entries.length > 0 &&
+      !hasNativeAddon(manifest) &&
+      !requiresMissingFile(manifest, packageDir, entries)
     );
   });
 }

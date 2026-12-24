@@ -122,7 +122,7 @@ describe("dependenciesToPrebundle", () => {
   });
 
   it("keeps a package whose entry requires only files it ships", () => {
-    const root = appRoot({ "cjs-lib": "*", "esm-lib": "*" });
+    const root = appRoot({ "browser-mapped": "*", "cjs-lib": "*", "esm-lib": "*" });
     writeFiles(path.join(root, "node_modules/cjs-lib"), {
       "package.json": JSON.stringify({ main: "lib/index" }),
       "lib/index.js": [
@@ -138,12 +138,21 @@ describe("dependenciesToPrebundle", () => {
       "lib/dir/index.js": "",
       "data.json": "{}",
     });
+    // The `browser` field disables a file the browser never loads, so its absence is fine.
+    writeFiles(path.join(root, "node_modules/browser-mapped"), {
+      "package.json": JSON.stringify({
+        main: "index.js",
+        browser: { "./server-only.js": false, "./lib/node.js": "./lib/browser.js" },
+      }),
+      "index.js": 'require("./server-only"); require("./lib/node.js");',
+      "lib/browser.js": "",
+    });
     // Import-like text in a string, as in @babel/parser's error messages, is not an import.
     writeFiles(path.join(root, "node_modules/esm-lib"), {
       "package.json": JSON.stringify({ module: "index.mjs" }),
       "index.mjs": "export const message = 'Only `import x from \"./module\"` is valid.';",
     });
-    expect(dependenciesToPrebundle(root, none)).toEqual(["cjs-lib", "esm-lib"]);
+    expect(dependenciesToPrebundle(root, none)).toEqual(["browser-mapped", "cjs-lib", "esm-lib"]);
   });
 
   it("leaves out the names the caller never bundles", () => {
