@@ -70,12 +70,13 @@ export function optimizerEntriesPlugin(): Plugin {
  * installed and is about to use. Packages that cannot be bundled (CSS or
  * types only, native addons, or excluded by the app or another plugin) are
  * skipped. That includes Vite and its plugins, which `optimizerEntriesPlugin`
- * excludes.
+ * excludes. So are the server packages `convex.json` lists under
+ * `node.externalPackages`.
  *
- * On the Hercules dev machine the dev server restarts when `package.json` or
- * the lockfile changes and the bundled set differs, so the new package is
- * bundled before any code imports it. A local `vite dev` never restarts by
- * itself.
+ * On the Hercules dev machine the dev server restarts when `package.json`,
+ * `convex.json` or the lockfile changes and the bundled set differs, so the
+ * new package is bundled before any code imports it. A local `vite dev` never
+ * restarts by itself.
  */
 export function prebundleDependenciesPlugin(): Plugin {
   let root = process.cwd();

@@ -104,6 +104,29 @@ describe("dependenciesToPrebundle", () => {
     expect(dependenciesToPrebundle(root, none)).toEqual(["zod"]);
   });
 
+  it("leaves out the packages convex.json keeps on the server", () => {
+    const root = appRoot({ twilio: "*", zod: "*" }, { twilio: lib, zod: lib });
+    writeFileSync(
+      path.join(root, "convex.json"),
+      JSON.stringify({ node: { externalPackages: ["jspdf", "twilio"] } }),
+    );
+    expect(dependenciesToPrebundle(root, none)).toEqual(["zod"]);
+  });
+
+  it.each([
+    ["is not JSON", "{"],
+    ["is null", "null"],
+    ["has no node key", "{}"],
+    ["has a null node key", JSON.stringify({ node: null })],
+    ["lists no array", JSON.stringify({ node: { externalPackages: "twilio" } })],
+    ["lists non-string entries", JSON.stringify({ node: { externalPackages: [1, null, {}] } })],
+    ["lists the wildcard", JSON.stringify({ node: { externalPackages: ["*"] } })],
+  ])("keeps every dependency when convex.json %s", (_, contents) => {
+    const root = appRoot({ twilio: "*", zod: "*" }, { twilio: lib, zod: lib });
+    writeFileSync(path.join(root, "convex.json"), contents);
+    expect(dependenciesToPrebundle(root, none)).toEqual(["twilio", "zod"]);
+  });
+
   it("ignores devDependencies", () => {
     const root = appRoot({}, { vitest: lib });
     writeFileSync(
