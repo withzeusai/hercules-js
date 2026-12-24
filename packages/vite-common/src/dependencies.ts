@@ -167,23 +167,23 @@ function existingFile(file: string): string | undefined {
   );
 }
 
-/** A `require("./x")` call, with the relative path as group 2. */
-const RELATIVE_REQUIRE = /\brequire\s*\(\s*(["'])(\.\.?\/[^"'{}\n]+)\1\s*\)/g;
-
 /**
- * Block and line comments, which can hold a commented-out `require`. A `//`
- * inside a string also cuts the rest of its line, which can only hide a call.
+ * Comments, string and template literals, and `require("./x")` calls. Matched
+ * together, each comment or literal is consumed from its first character, so
+ * a `require` inside one, such as an example in an error message, never
+ * counts. Group 3 is the relative path of a real call.
  */
-const COMMENT = /\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
+const REQUIRE_OUTSIDE_LITERALS =
+  /\/\*[\s\S]*?\*\/|\/\/[^\n]*|`(?:\\[\s\S]|[^\\`])*`|(["'])(?:\\.|(?!\1)[^\\\n])*\1|\brequire\s*\(\s*(["'])(\.\.?\/[^"'{}\n]+)\2\s*\)/g;
 
 /**
- * The relative paths a file requires outside comments. None if it cannot be
- * read, as a directory cannot.
+ * The relative paths a file requires outside comments and literals. None if
+ * it cannot be read, as a directory cannot.
  */
 function relativeRequires(file: string): string[] {
   try {
-    const code = readFileSync(file, "utf8").replace(COMMENT, "");
-    return Array.from(code.matchAll(RELATIVE_REQUIRE), (match) => match[2]!);
+    const matches = readFileSync(file, "utf8").matchAll(REQUIRE_OUTSIDE_LITERALS);
+    return Array.from(matches, (match) => match[3]).filter((specifier) => specifier !== undefined);
   } catch {
     return [];
   }

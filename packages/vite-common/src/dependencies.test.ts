@@ -115,7 +115,8 @@ describe("dependenciesToPrebundle", () => {
         exports: { ".": { import: "./index.mjs", require: "./index.cjs" } },
       }),
       "index.mjs": "",
-      "index.cjs": 'module.exports = require( "../lib/gone.js" );',
+      "index.cjs":
+        'const url = "https://example.com"; module.exports = require( "../lib/gone.js" );',
     });
     expect(dependenciesToPrebundle(root, none)).toEqual([]);
   });
@@ -129,6 +130,9 @@ describe("dependenciesToPrebundle", () => {
         '// const old = require("./removed");',
         '/* require("./removed") */',
         'const template = `require("./${name}")`;',
+        'const example = `require("./gone")`;',
+        'module.exports = \'Example: require("./not-a-module")\'; require("./util.js");',
+        'const url = "http://example.com"; require("./util");',
       ].join("\n"),
       "lib/util.js": "",
       "lib/dir/index.js": "",
