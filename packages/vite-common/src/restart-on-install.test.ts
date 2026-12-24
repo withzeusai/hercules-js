@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ViteDevServer } from "vite";
@@ -58,12 +59,29 @@ afterEach(() => {
 });
 
 describe("watchDependencies", () => {
-  it("watches package.json and the lockfiles", () => {
+  it("watches package.json, convex.json and the lockfiles", () => {
     const root = appRoot({});
     const { watcher } = start(root);
     expect(watcher.add).toHaveBeenCalledWith(
-      expect.arrayContaining([path.join(root, "package.json"), path.join(root, "pnpm-lock.yaml")]),
+      expect.arrayContaining([
+        path.join(root, "package.json"),
+        path.join(root, "convex.json"),
+        path.join(root, "pnpm-lock.yaml"),
+      ]),
     );
+  });
+
+  it("restarts when convex.json moves a bundled dependency to the server", () => {
+    const root = appRoot({ twilio: "*", zod: "*" }, { twilio: lib, zod: lib });
+    const { watcher, restart } = start(root);
+
+    writeFileSync(
+      path.join(root, "convex.json"),
+      JSON.stringify({ node: { externalPackages: ["twilio"] } }),
+    );
+    watcher.emit("add", path.join(root, "convex.json"));
+    vi.advanceTimersByTime(1000);
+    expect(restart).toHaveBeenCalledTimes(1);
   });
 
   it("restarts once a newly installed package can be bundled", () => {
@@ -104,7 +122,12 @@ describe("watchDependencies", () => {
 
     install(root, "@fontsource-variable/geist", { main: "index.css" });
     declare(root, { zod: "*", "@fontsource-variable/geist": "*" });
+    writeFileSync(
+      path.join(root, "convex.json"),
+      JSON.stringify({ node: { externalPackages: ["twilio"] } }),
+    );
     watcher.emit("change", path.join(root, "package.json"));
+    watcher.emit("change", path.join(root, "convex.json"));
     watcher.emit("change", path.join(root, "src/routes/index.tsx"));
     vi.advanceTimersByTime(5000);
     expect(restart).not.toHaveBeenCalled();

@@ -51,12 +51,16 @@ export interface Manifest {
   binary?: unknown;
 }
 
-export function readManifest(file: string): Manifest | undefined {
+function readJson(file: string): unknown {
   try {
-    return JSON.parse(readFileSync(file, "utf8")) as Manifest;
+    return JSON.parse(readFileSync(file, "utf8"));
   } catch {
     return undefined;
   }
+}
+
+export function readManifest(file: string): Manifest | undefined {
+  return readJson(file) as Manifest | undefined;
 }
 
 /**
@@ -163,18 +167,38 @@ function isShadowedByProjectPath(root: string, name: string): boolean {
   return ROOT_LOOKUP_EXTENSIONS.some((extension) => existsSync(path.join(root, name + extension)));
 }
 
+interface ConvexConfig {
+  node?: { externalPackages?: unknown };
+}
+
+/**
+ * The packages the app's `convex.json` lists under `node.externalPackages`.
+ * Convex installs them for its Node runtime instead of bundling them, so they
+ * are server code, and bundling one for the browser can fail the whole
+ * optimizer run: `twilio` requires `https`, for one. The wildcard `"*"`,
+ * which makes every package external, says nothing about what the browser
+ * imports, and it matches no package name, so it leaves every dependency in.
+ */
+function convexExternalPackages(root: string): ReadonlySet<string> {
+  const config = readJson(path.join(root, "convex.json")) as ConvexConfig | null | undefined;
+  const packages = config?.node?.externalPackages;
+  if (!Array.isArray(packages)) return new Set();
+  return new Set(packages.filter((name): name is string => typeof name === "string"));
+}
+
 /**
  * The app's runtime `dependencies` that can be bundled up front, read from
- * the installed packages, minus the names in `never`. A dependency that is
- * declared but not installed yet is left out until it is, so a restart in the
- * middle of an install does not drop it with a "Failed to resolve dependency"
- * warning.
+ * the installed packages, minus the names in `never` and the packages
+ * `convex.json` keeps on the server. A dependency that is declared but not
+ * installed yet is left out until it is, so a restart in the middle of an
+ * install does not drop it with a "Failed to resolve dependency" warning.
  */
 export function dependenciesToPrebundle(root: string, never: ReadonlySet<string>): string[] {
   const pkg = readManifest(path.join(root, "package.json"));
   const names = Object.keys(pkg?.dependencies ?? {}).sort();
+  const serverOnly = convexExternalPackages(root);
   return names.filter((name) => {
-    if (never.has(name) || name.startsWith("@types/")) return false;
+    if (never.has(name) || serverOnly.has(name) || name.startsWith("@types/")) return false;
     if (isShadowedByProjectPath(root, name)) return false;
     const packageDir = path.join(root, "node_modules", name);
     const manifest = readManifest(path.join(packageDir, "package.json"));

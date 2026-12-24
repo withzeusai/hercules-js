@@ -11,9 +11,14 @@ const LOCKFILES: readonly string[] = [
   "bun.lockb",
 ];
 
-function isManifestOrLockfile(root: string, file: string): boolean {
-  const relative = path.relative(root, file);
-  return relative === "package.json" || LOCKFILES.includes(relative);
+/**
+ * The files that decide which dependencies to bundle. `convex.json` lists the
+ * packages the app keeps on the server.
+ */
+const WATCHED_FILES: readonly string[] = ["package.json", "convex.json", ...LOCKFILES];
+
+function isWatchedFile(root: string, file: string): boolean {
+  return WATCHED_FILES.includes(path.relative(root, file));
 }
 
 const RESTART_DEBOUNCE_MS = 1000;
@@ -62,9 +67,9 @@ export interface WatchDependenciesOptions {
 }
 
 /**
- * Restarts the dev server when `package.json` or the lockfile changes and the
- * dependencies it would bundle differ from `started`, the list the running
- * server was configured with.
+ * Restarts the dev server when `package.json`, `convex.json` or the lockfile
+ * changes and the dependencies it would bundle differ from `started`, the
+ * list the running server was configured with.
  */
 export function watchDependencies(
   server: ViteDevServer,
@@ -96,16 +101,13 @@ export function watchDependencies(
   };
 
   const schedule = (file: string) => {
-    if (!isManifestOrLockfile(root, file)) return;
+    if (!isWatchedFile(root, file)) return;
     polls = 0;
     clearTimeout(timer);
     timer = setTimeout(check, RESTART_DEBOUNCE_MS);
   };
 
-  server.watcher.add([
-    path.join(root, "package.json"),
-    ...LOCKFILES.map((file) => path.join(root, file)),
-  ]);
+  server.watcher.add(WATCHED_FILES.map((file) => path.join(root, file)));
   server.watcher.on("add", schedule);
   server.watcher.on("change", schedule);
   server.httpServer?.once("close", () => clearTimeout(timer));
