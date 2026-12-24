@@ -108,31 +108,34 @@ function isJsEntry(file: string): boolean {
 }
 
 /**
- * Whether `import "name"` loads JavaScript. A CSS-only package such as a
- * font, a types-only package, or one that exports only subpaths has nothing
- * the optimizer can bundle under its bare name.
+ * The files `import "name"` can load JavaScript from, relative to the
+ * package. None for a CSS-only package such as a font, a types-only package,
+ * or one that exports only subpaths: the optimizer has nothing to bundle
+ * under its bare name.
  */
-function hasJsRootEntry(manifest: Manifest, packageDir: string): boolean {
+function jsRootEntries(manifest: Manifest, packageDir: string): string[] {
   const { exports } = manifest;
   if (exports !== undefined && exports !== null) {
     if (typeof exports === "string" || Array.isArray(exports)) {
-      return exportTargets(exports).some(isJsEntry);
+      return exportTargets(exports).filter(isJsEntry);
     }
     if (typeof exports === "object") {
       const keys = Object.keys(exports);
       const isSubpathMap = keys.some((key) => key.startsWith("."));
       const root = isSubpathMap ? (exports as Record<string, unknown>)["."] : exports;
-      return exportTargets(root).some(isJsEntry);
+      return exportTargets(root).filter(isJsEntry);
     }
   }
   for (const field of [manifest.module, manifest.main]) {
     if (typeof field !== "string" || field === "") continue;
     // `"main": "lib/index"` resolves like a bare path, so only reject a
     // field that names a file of another type.
-    return isJsEntry(field) || path.extname(field) === "";
+    return isJsEntry(field) || path.extname(field) === "" ? [field] : [];
   }
-  if (typeof manifest.browser === "string") return isJsEntry(manifest.browser);
-  return existsSync(path.join(packageDir, "index.js"));
+  if (typeof manifest.browser === "string") {
+    return isJsEntry(manifest.browser) ? [manifest.browser] : [];
+  }
+  return existsSync(path.join(packageDir, "index.js")) ? ["index.js"] : [];
 }
 
 /** Whether the package loads a compiled `.node` addon. */
@@ -145,8 +148,8 @@ function hasNativeAddon(manifest: Manifest): boolean {
   return dependencies.some((name) => NATIVE_ADDON_LOADERS.has(name) || PLATFORM_PACKAGE.test(name));
 }
 
-/** Extensions a bare-name lookup from the project root tries. */
-const ROOT_LOOKUP_EXTENSIONS: readonly string[] = [
+/** The path as written, then with each extension Vite's resolver adds by default. */
+const RESOLVE_EXTENSIONS: readonly string[] = [
   "",
   ".json",
   ".js",
@@ -157,6 +160,107 @@ const ROOT_LOOKUP_EXTENSIONS: readonly string[] = [
   ".tsx",
 ];
 
+/** The first path that exists among `file` and `file` with each resolve extension. */
+function existingFile(file: string): string | undefined {
+  return RESOLVE_EXTENSIONS.map((extension) => file + extension).find((candidate) =>
+    existsSync(candidate),
+  );
+}
+
+/**
+ * Comments, string and template literals, `require("./x")` calls, and `try`
+ * blocks. Matched together, each comment or literal is consumed from its first
+ * character, so a `require` inside one, such as an example in an error
+ * message, does not count. `specifier` is the relative path of a real call,
+ * and `tryBlock` is set on a `try` outside literals. Regex literals and
+ * nested templates are not modeled: a quote in a regex literal can shift what
+ * counts as a literal on that line.
+ */
+const REQUIRE_OUTSIDE_LITERALS =
+  /\/\*[\s\S]*?\*\/|\/\/[^\n]*|`(?:\\[\s\S]|[^\\`])*`|(["'])(?:\\.|(?!\1)[^\\\n])*\1|\brequire\s*\(\s*(["'])(?<specifier>\.\.?\/[^"'{}\n]+)\2\s*\)|(?<tryBlock>\btry\s*\{)/g;
+
+/**
+ * The relative paths a file requires outside comments and literals. None if
+ * it cannot be read, as a directory cannot, or if it has a `try` block: both
+ * optimizers let a require inside `try` fail, and a regex cannot tell which
+ * calls the block guards.
+ */
+function relativeRequires(file: string): string[] {
+  try {
+    const specifiers: string[] = [];
+    for (const { groups } of readFileSync(file, "utf8").matchAll(REQUIRE_OUTSIDE_LITERALS)) {
+      if (groups?.tryBlock) return [];
+      if (groups?.specifier) specifiers.push(groups.specifier);
+    }
+    return specifiers;
+  } catch {
+    return [];
+  }
+}
+
+/** The paths a `browser` field object remaps or disables, such as `./server-only.js`. */
+function browserMappedFiles(manifest: Manifest, packageDir: string): ReadonlySet<string> {
+  const { browser } = manifest;
+  if (!browser || typeof browser !== "object") return new Set();
+  return new Set(Object.keys(browser).map((key) => path.join(packageDir, key)));
+}
+
+/**
+ * Whether a required path names a file, with or without an extension the
+ * optimizer adds, or one the `browser` field maps, as Vite matches it: the
+ * key itself, or the key without `.js` or `/index.js`.
+ */
+function resolves(file: string, browserMapped: ReadonlySet<string>): boolean {
+  return (
+    RESOLVE_EXTENSIONS.some(
+      (extension) => existsSync(file + extension) || browserMapped.has(file + extension),
+    ) || browserMapped.has(path.join(file, "index.js"))
+  );
+}
+
+/**
+ * Whether every root entry file requires a relative file the package does not
+ * ship. `tesseract.js-core` requires `./tesseract-core.asm`, which no
+ * published version contains. One import the optimizer cannot resolve fails
+ * the whole run, so a dependency the app never imports would crash the dev
+ * server.
+ *
+ * Only `require` calls in the entry files are read. CommonJS published
+ * without a build step is where such a path survives; an ES module entry is
+ * almost always build output whose imports were resolved, and matching
+ * `import` syntax also matches import-like text inside strings, as in
+ * `@babel/parser`'s error messages. A missing file deeper in the package
+ * still fails the run.
+ *
+ * The entries are those of every export condition, plus a `browser` string
+ * when there are no `exports`, and the package is dropped only when none of
+ * them works, so whichever one the optimizer picks would fail. A path the
+ * `browser` field remaps or disables, such as `{ "./server-only.js": false }`,
+ * resolves for the optimizer even when the file is missing.
+ */
+function requiresMissingFile(
+  manifest: Manifest,
+  packageDir: string,
+  entries: readonly string[],
+): boolean {
+  const browserMapped = browserMappedFiles(manifest, packageDir);
+  // Conditions often name one file several times, as lucide-react's `node` and `require` do.
+  const candidates = new Set(entries);
+  // Vite reads a `browser` string only when there are no `exports`.
+  const { exports } = manifest;
+  if ((exports === undefined || exports === null) && typeof manifest.browser === "string") {
+    candidates.add(manifest.browser);
+  }
+  return [...candidates].every((entry) => {
+    const file = existingFile(path.join(packageDir, entry));
+    // An entry that is not shipped is not read, and it keeps the package.
+    if (!file) return false;
+    return relativeRequires(file).some(
+      (specifier) => !resolves(path.resolve(path.dirname(file), specifier), browserMapped),
+    );
+  });
+}
+
 /**
  * Whether a file or directory in the project root has the package's name.
  * With `resolve.tsconfigPaths`, a bare name is looked up from the root first,
@@ -164,7 +268,7 @@ const ROOT_LOOKUP_EXTENSIONS: readonly string[] = [
  * "Cannot optimize dependency" on every start.
  */
 function isShadowedByProjectPath(root: string, name: string): boolean {
-  return ROOT_LOOKUP_EXTENSIONS.some((extension) => existsSync(path.join(root, name + extension)));
+  return existingFile(path.join(root, name)) !== undefined;
 }
 
 interface ConvexConfig {
@@ -203,7 +307,12 @@ export function dependenciesToPrebundle(root: string, never: ReadonlySet<string>
     const packageDir = path.join(root, "node_modules", name);
     const manifest = readManifest(path.join(packageDir, "package.json"));
     if (!manifest) return false;
-    return hasJsRootEntry(manifest, packageDir) && !hasNativeAddon(manifest);
+    const entries = jsRootEntries(manifest, packageDir);
+    return (
+      entries.length > 0 &&
+      !hasNativeAddon(manifest) &&
+      !requiresMissingFile(manifest, packageDir, entries)
+    );
   });
 }
 
