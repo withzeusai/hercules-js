@@ -142,9 +142,13 @@ describe("dependenciesToPrebundle", () => {
     writeFiles(path.join(root, "node_modules/browser-mapped"), {
       "package.json": JSON.stringify({
         main: "index.js",
-        browser: { "./server-only.js": false, "./lib/node.js": "./lib/browser.js" },
+        browser: {
+          "./server-only.js": false,
+          "./lib/node.js": "./lib/browser.js",
+          "./worker/index.js": false,
+        },
       }),
-      "index.js": 'require("./server-only"); require("./lib/node.js");',
+      "index.js": 'require("./server-only"); require("./lib/node.js"); require("./worker");',
       "lib/browser.js": "",
     });
     // Import-like text in a string, as in @babel/parser's error messages, is not an import.

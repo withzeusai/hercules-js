@@ -193,6 +193,26 @@ function relativeRequires(file: string): string[] {
   }
 }
 
+/** The paths a `browser` field object remaps or disables, such as `./server-only.js`. */
+function browserMappedFiles(manifest: Manifest, packageDir: string): ReadonlySet<string> {
+  const { browser } = manifest;
+  if (!browser || typeof browser !== "object") return new Set();
+  return new Set(Object.keys(browser).map((key) => path.join(packageDir, key)));
+}
+
+/**
+ * Whether a required path names a file, with or without an extension the
+ * optimizer adds, or one the `browser` field maps, as Vite matches it: the
+ * key itself, or the key without `.js` or `/index.js`.
+ */
+function resolves(file: string, browserMapped: ReadonlySet<string>): boolean {
+  return (
+    RESOLVE_EXTENSIONS.some(
+      (extension) => existsSync(file + extension) || browserMapped.has(file + extension),
+    ) || browserMapped.has(path.join(file, "index.js"))
+  );
+}
+
 /**
  * Whether a root entry file requires a relative file the package does not
  * ship. `tesseract.js-core` requires `./tesseract-core.asm`, which no
@@ -215,20 +235,13 @@ function requiresMissingFile(
   packageDir: string,
   entries: readonly string[],
 ): boolean {
-  const browserMapped = new Set(
-    manifest.browser && typeof manifest.browser === "object"
-      ? Object.keys(manifest.browser).map((key) => path.join(packageDir, key))
-      : [],
-  );
-  const resolves = (file: string) =>
-    existingFile(file) !== undefined ||
-    RESOLVE_EXTENSIONS.some((extension) => browserMapped.has(file + extension));
+  const browserMapped = browserMappedFiles(manifest, packageDir);
   // Conditions often name one file several times, as lucide-react's `node` and `require` do.
   return [...new Set(entries)].some((entry) => {
     const file = existingFile(path.join(packageDir, entry));
     if (!file) return false;
     return relativeRequires(file).some(
-      (specifier) => !resolves(path.resolve(path.dirname(file), specifier)),
+      (specifier) => !resolves(path.resolve(path.dirname(file), specifier), browserMapped),
     );
   });
 }
