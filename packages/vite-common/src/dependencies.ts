@@ -170,11 +170,13 @@ function existingFile(file: string): string | undefined {
 /**
  * Comments, string and template literals, and `require("./x")` calls. Matched
  * together, each comment or literal is consumed from its first character, so
- * a `require` inside one, such as an example in an error message, never
- * counts. Group 3 is the relative path of a real call.
+ * a `require` inside one, such as an example in an error message, does not
+ * count. `specifier` is the relative path of a real call. Regex literals and
+ * nested templates are not modeled: a quote in a regex literal can shift what
+ * counts as a literal on that line.
  */
 const REQUIRE_OUTSIDE_LITERALS =
-  /\/\*[\s\S]*?\*\/|\/\/[^\n]*|`(?:\\[\s\S]|[^\\`])*`|(["'])(?:\\.|(?!\1)[^\\\n])*\1|\brequire\s*\(\s*(["'])(\.\.?\/[^"'{}\n]+)\2\s*\)/g;
+  /\/\*[\s\S]*?\*\/|\/\/[^\n]*|`(?:\\[\s\S]|[^\\`])*`|(["'])(?:\\.|(?!\1)[^\\\n])*\1|\brequire\s*\(\s*(["'])(?<specifier>\.\.?\/[^"'{}\n]+)\2\s*\)/g;
 
 /**
  * The relative paths a file requires outside comments and literals. None if
@@ -183,7 +185,9 @@ const REQUIRE_OUTSIDE_LITERALS =
 function relativeRequires(file: string): string[] {
   try {
     const matches = readFileSync(file, "utf8").matchAll(REQUIRE_OUTSIDE_LITERALS);
-    return Array.from(matches, (match) => match[3]).filter((specifier) => specifier !== undefined);
+    return Array.from(matches, (match) => match.groups?.specifier).filter(
+      (specifier) => specifier !== undefined,
+    );
   } catch {
     return [];
   }
