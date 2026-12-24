@@ -113,10 +113,13 @@ describe("dependenciesToPrebundle", () => {
     writeFiles(path.join(root, "node_modules/broken-conditions"), {
       "package.json": JSON.stringify({
         exports: { ".": { require: "./index.cjs", default: "./main.cjs" } },
+        // Vite ignores a `browser` string next to `exports`.
+        browser: "./browser.js",
       }),
       "index.cjs":
         'const url = "https://example.com"; module.exports = require( "../lib/gone.js" );',
       "main.cjs": 'module.exports = require("./gone");',
+      "browser.js": "",
     });
     expect(dependenciesToPrebundle(root, none)).toEqual([]);
   });

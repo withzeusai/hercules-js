@@ -224,12 +224,14 @@ function resolves(file: string, browserMapped: ReadonlySet<string>): boolean {
  * without a build step is where such a path survives; an ES module entry is
  * almost always build output whose imports were resolved, and matching
  * `import` syntax also matches import-like text inside strings, as in
- * `@babel/parser`'s error messages. The entries are those of every export
- * condition and a `browser` string, and the package is dropped only when none
- * of them works, so whichever one the optimizer picks would fail. A missing
- * file deeper in the package still fails the run. A path the `browser` field remaps or disables, such as
- * `{ "./server-only.js": false }`, resolves for the optimizer even when the
- * file is missing.
+ * `@babel/parser`'s error messages. A missing file deeper in the package
+ * still fails the run.
+ *
+ * The entries are those of every export condition, plus a `browser` string
+ * when there are no `exports`, and the package is dropped only when none of
+ * them works, so whichever one the optimizer picks would fail. A path the
+ * `browser` field remaps or disables, such as `{ "./server-only.js": false }`,
+ * resolves for the optimizer even when the file is missing.
  */
 function requiresMissingFile(
   manifest: Manifest,
@@ -239,9 +241,14 @@ function requiresMissingFile(
   const browserMapped = browserMappedFiles(manifest, packageDir);
   // Conditions often name one file several times, as lucide-react's `node` and `require` do.
   const candidates = new Set(entries);
-  if (typeof manifest.browser === "string") candidates.add(manifest.browser);
+  // Vite reads a `browser` string only when there are no `exports`.
+  const { exports } = manifest;
+  if ((exports === undefined || exports === null) && typeof manifest.browser === "string") {
+    candidates.add(manifest.browser);
+  }
   return [...candidates].every((entry) => {
     const file = existingFile(path.join(packageDir, entry));
+    // An entry that is not shipped is not read, and it keeps the package.
     if (!file) return false;
     return relativeRequires(file).some(
       (specifier) => !resolves(path.resolve(path.dirname(file), specifier), browserMapped),
