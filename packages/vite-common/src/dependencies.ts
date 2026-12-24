@@ -168,26 +168,31 @@ function existingFile(file: string): string | undefined {
 }
 
 /**
- * Comments, string and template literals, and `require("./x")` calls. Matched
- * together, each comment or literal is consumed from its first character, so
- * a `require` inside one, such as an example in an error message, does not
- * count. `specifier` is the relative path of a real call. Regex literals and
+ * Comments, string and template literals, `require("./x")` calls, and `try`
+ * blocks. Matched together, each comment or literal is consumed from its first
+ * character, so a `require` inside one, such as an example in an error
+ * message, does not count. `specifier` is the relative path of a real call,
+ * and `tryBlock` is set on a `try` outside literals. Regex literals and
  * nested templates are not modeled: a quote in a regex literal can shift what
  * counts as a literal on that line.
  */
 const REQUIRE_OUTSIDE_LITERALS =
-  /\/\*[\s\S]*?\*\/|\/\/[^\n]*|`(?:\\[\s\S]|[^\\`])*`|(["'])(?:\\.|(?!\1)[^\\\n])*\1|\brequire\s*\(\s*(["'])(?<specifier>\.\.?\/[^"'{}\n]+)\2\s*\)/g;
+  /\/\*[\s\S]*?\*\/|\/\/[^\n]*|`(?:\\[\s\S]|[^\\`])*`|(["'])(?:\\.|(?!\1)[^\\\n])*\1|\brequire\s*\(\s*(["'])(?<specifier>\.\.?\/[^"'{}\n]+)\2\s*\)|(?<tryBlock>\btry\s*\{)/g;
 
 /**
  * The relative paths a file requires outside comments and literals. None if
- * it cannot be read, as a directory cannot.
+ * it cannot be read, as a directory cannot, or if it has a `try` block: both
+ * optimizers let a require inside `try` fail, and a regex cannot tell which
+ * calls the block guards.
  */
 function relativeRequires(file: string): string[] {
   try {
-    const matches = readFileSync(file, "utf8").matchAll(REQUIRE_OUTSIDE_LITERALS);
-    return Array.from(matches, (match) => match.groups?.specifier).filter(
-      (specifier) => specifier !== undefined,
-    );
+    const specifiers: string[] = [];
+    for (const { groups } of readFileSync(file, "utf8").matchAll(REQUIRE_OUTSIDE_LITERALS)) {
+      if (groups?.tryBlock) return [];
+      if (groups?.specifier) specifiers.push(groups.specifier);
+    }
+    return specifiers;
   } catch {
     return [];
   }

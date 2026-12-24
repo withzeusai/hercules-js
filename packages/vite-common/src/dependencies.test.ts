@@ -107,7 +107,7 @@ describe("dependenciesToPrebundle", () => {
     writeFiles(path.join(root, "node_modules/tesseract.js-core"), {
       "package.json": JSON.stringify({ main: "index.js" }),
       "index.js":
-        "module.exports = typeof WebAssembly === 'object'\n  ? require('./tesseract-core')\n  : require('./tesseract-core.asm');",
+        "// try { legacy }\nmodule.exports = typeof WebAssembly === 'object'\n  ? require('./tesseract-core')\n  : require('./tesseract-core.asm');",
       "tesseract-core.js": "",
     });
     writeFiles(path.join(root, "node_modules/broken-conditions"), {
@@ -118,7 +118,7 @@ describe("dependenciesToPrebundle", () => {
       }),
       "index.cjs":
         'const url = "https://example.com"; module.exports = require( "../lib/gone.js" );',
-      "main.cjs": 'module.exports = require("./gone");',
+      "main.cjs": 'const note = "try { it }"; module.exports = require("./gone");',
       "browser.js": "",
     });
     expect(dependenciesToPrebundle(root, none)).toEqual([]);
@@ -131,6 +131,7 @@ describe("dependenciesToPrebundle", () => {
       "cjs-lib": "*",
       "esm-lib": "*",
       "require-condition": "*",
+      "try-guarded": "*",
     });
     writeFiles(path.join(root, "node_modules/cjs-lib"), {
       "package.json": JSON.stringify({ main: "lib/index" }),
@@ -178,12 +179,18 @@ describe("dependenciesToPrebundle", () => {
       "package.json": JSON.stringify({ module: "index.mjs" }),
       "index.mjs": "export const message = 'Only `import x from \"./module\"` is valid.';",
     });
+    // Both optimizers let a require inside `try` fail.
+    writeFiles(path.join(root, "node_modules/try-guarded"), {
+      "package.json": JSON.stringify({ main: "index.js" }),
+      "index.js": 'try { module.exports = require("./optional"); } catch { module.exports = {}; }',
+    });
     expect(dependenciesToPrebundle(root, none)).toEqual([
       "browser-entry",
       "browser-mapped",
       "cjs-lib",
       "esm-lib",
       "require-condition",
+      "try-guarded",
     ]);
   });
 
