@@ -1,4 +1,4 @@
-import { TSESTree } from "@typescript-eslint/utils";
+import { TSESLint, TSESTree } from "@typescript-eslint/utils";
 import { createRule } from "./_helpers";
 
 type Options = [];
@@ -19,6 +19,37 @@ function isConvexDataModelImport(importPath: string): boolean {
   // Regex: any characters (or none) followed by convex/_generated/dataModel with optional .d.ts extension
   const convexDataModelRegex = /^(.*)convex\/_generated\/dataModel(\.d\.ts)?$/;
   return convexDataModelRegex.test(importPath);
+}
+
+/**
+ * Turns the import into an `import type` one. Returns null for the imports
+ * where adding the keyword is a syntax error: a default import next to named
+ * or namespace ones, and `import "..."`, which imports no names.
+ */
+function fixToTypeImport(
+  fixer: TSESLint.RuleFixer,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+  node: TSESTree.ImportDeclaration,
+): TSESLint.RuleFix[] | null {
+  const importKeyword = sourceCode.getFirstToken(node);
+  const hasDefault = node.specifiers.some((spec) => spec.type === "ImportDefaultSpecifier");
+  if (
+    !importKeyword ||
+    sourceCode.getTokenAfter(importKeyword) === sourceCode.getFirstToken(node.source) ||
+    (hasDefault && node.specifiers.length > 1)
+  ) {
+    return null;
+  }
+
+  const fixes = [fixer.insertTextAfter(importKeyword, " type")];
+  // `import type { type Id }` does not compile, so drop the inline keywords
+  for (const spec of node.specifiers) {
+    if (spec.type !== "ImportSpecifier" || spec.importKind !== "type") continue;
+    const typeKeyword = sourceCode.getFirstToken(spec)!;
+    const next = sourceCode.getTokenAfter(typeKeyword, { includeComments: true })!;
+    fixes.push(fixer.removeRange([typeKeyword.range[0], next.range[0]]));
+  }
+  return fixes;
 }
 
 export default createRule<Options, MessageIds>({
@@ -46,14 +77,7 @@ export default createRule<Options, MessageIds>({
             context.report({
               node,
               messageId: "requireTypeImport",
-              fix(fixer) {
-                // Add 'type' after 'import'
-                const importKeyword = context.sourceCode.getFirstToken(node);
-                if (importKeyword) {
-                  return fixer.insertTextAfter(importKeyword, " type");
-                }
-                return null;
-              },
+              fix: (fixer) => fixToTypeImport(fixer, context.sourceCode, node),
             });
           }
         }

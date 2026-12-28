@@ -397,6 +397,122 @@ const invalidCases = [
       },
     ],
   },
+  // Fix: adds the type keyword
+  {
+    code: `
+      import { Doc, Id } from "@/convex/_generated/dataModel";
+    `,
+    output: `
+      import type { Doc, Id } from "@/convex/_generated/dataModel";
+    `,
+    errors: [
+      {
+        messageId: "requireTypeImport",
+      },
+    ],
+  },
+  {
+    code: `
+      import * as DataModel from "@/convex/_generated/dataModel";
+    `,
+    output: `
+      import type * as DataModel from "@/convex/_generated/dataModel";
+    `,
+    errors: [
+      {
+        messageId: "requireTypeImport",
+      },
+    ],
+  },
+  // Fix: `import type { type Id }` is a compile error, so inline type keywords go
+  {
+    code: `
+      import { type Id } from "@/convex/_generated/dataModel";
+    `,
+    output: `
+      import type { Id } from "@/convex/_generated/dataModel";
+    `,
+    errors: [
+      {
+        messageId: "requireTypeImport",
+      },
+    ],
+  },
+  {
+    code: `
+      import { Doc, type Id as DocId } from "@/convex/_generated/dataModel";
+    `,
+    output: `
+      import type { Doc, Id as DocId } from "@/convex/_generated/dataModel";
+    `,
+    errors: [
+      {
+        messageId: "requireTypeImport",
+      },
+    ],
+  },
+  {
+    code: `
+      import { type /* row id */ Id } from "@/convex/_generated/dataModel";
+    `,
+    output: `
+      import type { /* row id */ Id } from "@/convex/_generated/dataModel";
+    `,
+    errors: [
+      {
+        messageId: "requireTypeImport",
+      },
+    ],
+  },
+  // Fix: an import that is itself named `type` keeps its name
+  {
+    code: `
+      import { type as Kind } from "@/convex/_generated/dataModel";
+    `,
+    output: `
+      import type { type as Kind } from "@/convex/_generated/dataModel";
+    `,
+    errors: [
+      {
+        messageId: "requireTypeImport",
+      },
+    ],
+  },
+  // No fix: `import type` cannot hold a default import next to other names
+  {
+    code: `
+      import DataModel, { type Id } from "@/convex/_generated/dataModel";
+    `,
+    output: null,
+    errors: [
+      {
+        messageId: "requireTypeImport",
+      },
+    ],
+  },
+  {
+    code: `
+      import DataModel, * as All from "@/convex/_generated/dataModel";
+    `,
+    output: null,
+    errors: [
+      {
+        messageId: "requireTypeImport",
+      },
+    ],
+  },
+  // No fix: a side-effect import has no names to mark as types
+  {
+    code: `
+      import "@/convex/_generated/dataModel";
+    `,
+    output: null,
+    errors: [
+      {
+        messageId: "requireTypeImport",
+      },
+    ],
+  },
 ];
 
 ruleTester.run(validCases, invalidCases);
