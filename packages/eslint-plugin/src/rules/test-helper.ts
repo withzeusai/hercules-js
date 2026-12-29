@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 interface TestCase {
   code: string;
   options?: any[];
+  /** The code after `--fix`, or null when the rule must not offer a fix. Not checked when left out. */
+  output?: string | null;
   errors?: Array<{
     messageId: string;
     data?: Record<string, any>;
@@ -121,6 +123,15 @@ export function createRuleTester(
                   expect(actualError.column).toBe(expectedError.column);
                 }
               });
+
+              if (testCase.output === null) {
+                expect(messages.filter((message) => message.fix)).toHaveLength(0);
+              } else if (testCase.output !== undefined) {
+                const fixed = linter.verifyAndFix(testCase.code, config);
+                expect(fixed.output).toBe(testCase.output);
+                // Nothing left to report, and the result still parses
+                expect(fixed.messages).toHaveLength(0);
+              }
             });
           });
         });

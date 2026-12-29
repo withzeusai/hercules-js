@@ -27,4 +27,4 @@ import type * as DataModel from "../convex/_generated/dataModel.d.ts";
 import { api } from "convex/_generated/api";
 ```
 
-**Auto-fix**: This rule automatically adds the `type` keyword when missing.
+**Auto-fix**: This rule automatically adds the `type` keyword when missing, and turns inline ones (`import { type Id }`) into a single `import type { Id }`. A default import next to other names, and `import "..."` with no names, are reported but not changed.
