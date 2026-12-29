@@ -1,5 +1,95 @@
 # @usehercules/auth-tanstack
 
+## 1.3.1
+
+### Patch Changes
+
+- [#287](https://github.com/withzeusai/hercules-js/pull/287) [`a529c13`](https://github.com/withzeusai/hercules-js/commit/a529c13a7e73fe47ae220ed6b59832c8830940c5) Thanks [@sam0x17](https://github.com/sam0x17)! - Use `useAuth().signOutPending` to keep a sign-out button available if clearing the login cookie fails after the app session ends. The flag survives a reload when tab storage is available. TanStack clears the user and tokens when the app signs out. React also preserves the sign-in return path when a token refresh finishes during backend sync.
+
+## 1.3.0
+
+### Minor Changes
+
+- [#284](https://github.com/withzeusai/hercules-js/pull/284) [`d593acd`](https://github.com/withzeusai/hercules-js/commit/d593acd3ffd3887f47e08ab0a629efe270e98105) Thanks [@delbyte](https://github.com/delbyte)! - `handleCallbackRoute` no longer answers a failed sign-in with an HTTP 500 JSON body by default. A failed token exchange (`token_exchange_failed`), a throwing `onSuccess` (`on_success_failed`), and a session that could not be sealed (`session_failed`) now send the user back into the app with `?auth_error=<reason>`, like the other callback failures. A common cause of a failed token exchange is two overlapping loads of the callback URL, where the second presents a code the first already spent. `onError` and `errorRedirectUrl` still take precedence, the failures are still logged as errors, no session cookie is set, and a session from an earlier sign-in is left as it was.
+
+### Patch Changes
+
+- [#286](https://github.com/withzeusai/hercules-js/pull/286) [`d18dbe0`](https://github.com/withzeusai/hercules-js/commit/d18dbe02985ad9403e1795e6357baa28321e0b82) Thanks [@sam0x17](https://github.com/sam0x17)! - React sign-in can finish after a slow token exchange or backend confirmation, even after the retry button appears. Sign-out clears local authentication state before contacting the provider and clears the hosted app's login cookie. TanStack sign-out also cancels pending sign-ins and keeps delayed callbacks and refresh responses from restoring an old session.
+
+## 1.2.0
+
+### Minor Changes
+
+- [#277](https://github.com/withzeusai/hercules-js/pull/277) [`7320b41`](https://github.com/withzeusai/hercules-js/commit/7320b4134ce5aff1a0dac0cf8c0eca0645bc0e9d) Thanks [@grant0417](https://github.com/grant0417)! - Add `useBackendAuth` to `@usehercules/auth-tanstack/client`: the session's ID token in the shape a backend's auth provider takes, for an app on Olympus (`<OlympusProviderWithAuth client={client} useAuth={useBackendAuth}>`). The `convex` peer dependency is now optional, since such an app does not install it.
+
+## 1.1.2
+
+### Patch Changes
+
+- [#266](https://github.com/withzeusai/hercules-js/pull/266) [`aa1f4ea`](https://github.com/withzeusai/hercules-js/commit/aa1f4eaa167922b0935e15620e8ae176d093a0af) Thanks [@grant0417](https://github.com/grant0417)! - Spend a refresh token once when several server requests refresh the same expired session together. A page that preloads routes or calls server functions in parallel sends the same expired cookie with each request, and each request used to run its own refresh grant, dozens for one page view. The authorization server rate-limited that, and other sign-ins could fail with "Token exchange failed" while the limit lasted. Requests that present the same refresh token in one server instance now share one grant, and for 10 seconds afterward the result also answers requests that still carry the old cookie. A request that waits more than 10 seconds on another request's grant runs its own.
+
+## 1.1.1
+
+### Patch Changes
+
+- [#252](https://github.com/withzeusai/hercules-js/pull/252) [`1916fb2`](https://github.com/withzeusai/hercules-js/commit/1916fb2ee1cad8877d10f57fb0361cf7b9b27b61) Thanks [@delbyte](https://github.com/delbyte)! - Fix sign-in failing on Cloudflare Workers after a cancelled first request. The OIDC discovery result is now shared across requests only once it has resolved, so each request runs its own discovery until one succeeds. Before, a pending discovery was shared, and when the first request on an isolate was cancelled mid-discovery, every later sign-in, callback, and refresh on that isolate failed until the isolate restarted.
+
+## 1.1.0
+
+### Minor Changes
+
+- [`099d5c1`](https://github.com/withzeusai/hercules-js/commit/099d5c1af7ce134f9ea028e754a3b623d4ef25a7) Thanks [@grant0417](https://github.com/grant0417)! - Support Convex clients created with `expectAuth: true`, and recommend them for server-rendered apps. Queries dehydrated from the server subscribe as soon as the client boots, before `ConvexProviderWithHerculesAuth` can send the session's ID token, so on a signed-in page they first ran signed out and their empty results replaced the data the server rendered, which failed hydration. With `expectAuth`, Convex holds every request until the token is set. Convex only sets auth for a signed-in session, so `ConvexProviderWithHerculesAuth` now releases the client once auth settles without a token (signed out, or a session that yields no ID token); signed-out visitors' queries then run as before.
+
+## 1.0.0
+
+### Major Changes
+
+- [#203](https://github.com/withzeusai/hercules-js/pull/203) [`c545016`](https://github.com/withzeusai/hercules-js/commit/c5450167dbfbde5fd6ea9f6162466d02cbb63b3e) Thanks [@grant0417](https://github.com/grant0417)! - Release 1.0.0 with no source changes. From here on, a breaking change bumps the major version. Apps on a `^0.x` range do not pick this up on their own and need their range raised to `^1.0.0`.
+
+## 0.8.0
+
+### Minor Changes
+
+- [#196](https://github.com/withzeusai/hercules-js/pull/196) [`0cce356`](https://github.com/withzeusai/hercules-js/commit/0cce356821f1ea041ef51ae4f44cdf482b18980c) Thanks [@grant0417](https://github.com/grant0417)! - Derive the session-cookie key from `HERCULES_AUTH_COOKIE_PASSWORD` with HKDF instead of 100,000 rounds of PBKDF2, which cost about 11 ms of CPU on every cold start (Node, desktop CPU) against well under 1 ms now. The password must be random (Hercules sets one per app), since it is no longer stretched. The derived key is cached per password value, so a changed password takes effect without a restart. Sessions sealed by earlier versions no longer unseal, so upgrading signs users out once.
+
+- [#186](https://github.com/withzeusai/hercules-js/pull/186) [`7aaad86`](https://github.com/withzeusai/hercules-js/commit/7aaad862f58ec65b8712c009fce3e21779a5583b) Thanks [@grant0417](https://github.com/grant0417)! - Send users back into the app when a sign-in callback fails in a way they can recover from, instead of showing a raw JSON error.
+
+  - Cancelling at the provider, a sign-in older than 10 minutes, a reloaded or bookmarked `/auth/callback`, a sign-in evicted by too many pending ones, and a missing `code` or `state` used to answer with a 400 such as `{"error":"Unknown or expired sign-in state"}`. `handleCallbackRoute` now redirects to the page the sign-in started from (its `returnPathname`, anchored to the app's origin), or `/` when that is unknown, and appends `?auth_error=<reason>`: `access_denied`, `provider_error`, `invalid_callback`, or `sign_in_expired`. A provider `error` response is reported as such rather than as a missing code. `onError` and `errorRedirectUrl` still take precedence, and `onError` now also receives the `reason` and the flow's `returnPathname`. A failed token exchange, an `onSuccess` that throws (`on_success_failed`), or a failed session seal still answers with a JSON 500.
+  - A PKCE cookie that cannot be decoded is treated like an expired one, before the token exchange, instead of falling through to "Token exchange failed" (500). Bare-verifier cookies are no longer accepted; none have been written since the per-flow cookies were introduced, and they expire after 10 minutes.
+  - The client bundle no longer contains the route handlers' server code. The dynamic `import()` behind `handleSignInRoute` and `handleCallbackRoute` left the bundler emitting a 35 KB chunk with `openid-client` and the session plumbing into the browser assets, even though nothing loaded it. The loader is now a `createServerOnlyFn`, which TanStack Start's compiler stubs out of the client build.
+  - New exports: `AUTH_ERROR_PARAM`, `OAuthProviderError`, and the `CallbackErrorReason` and `CallbackErrorParams` types.
+
+### Patch Changes
+
+- [#187](https://github.com/withzeusai/hercules-js/pull/187) [`c277313`](https://github.com/withzeusai/hercules-js/commit/c2773132579db4287f266ebde345a8f7b11c02a5) Thanks [@grant0417](https://github.com/grant0417)! - Require `@tanstack/react-start` 1.169.3 or later. Earlier versions, and the `@tanstack/start-server-core` they pull in, are affected by GHSA-qx66-fv34-fjm8.
+
+- [#190](https://github.com/withzeusai/hercules-js/pull/190) [`00e6c55`](https://github.com/withzeusai/hercules-js/commit/00e6c55d4902ee83291e08c4c123f3287413ce1b) Thanks [@grant0417](https://github.com/grant0417)! - Keep tokens fresh when the browser clock is wrong, and refresh once for both tokens.
+
+  - The access-token and ID-token stores now share one read and one refresh. Their tokens usually expire together, so each refreshed with the same refresh token at the same moment; a provider that rotates refresh tokens with reuse detection revokes the session for that.
+  - Token expiry is judged on the server's clock. A browser clock running more than about a minute behind made the store hand out expired ID tokens, which left Convex unauthenticated for the rest of the page. A clock running ahead by roughly a token lifetime made every token look expired and spent a refresh grant every 15 seconds. `useRecentAuth` also uses the server's clock.
+  - `useRecentAuth` reads `auth_time` from the ID token first, as `checkRecentAuth` does, and falls back to the access token. It previously read only the access token, which many providers issue without `auth_time`, so it reported every sign-in as stale.
+  - An `onSuccess` that throws in `handleCallbackRoute` now fails the sign-in through `onError` or `errorRedirectUrl`, clears the flow's verifier cookie, and sets no session. Previously the error escaped as a bare 500.
+  - When more than 10 sign-ins are pending, the oldest verifier cookies are expired instead of the newest.
+  - A `returnPathname` too long to fit in the verifier cookie is dropped with a warning, instead of the browser discarding the cookie and the callback failing.
+  - A rate-limited (HTTP 429) refresh is retried once after `Retry-After`, capped at 5 seconds.
+  - A token request rejected with `invalid_client` while no client secret is configured logs a hint naming `HERCULES_AUTH_CLIENT_SECRET`.
+  - The package now ships a `LICENSE`, including the MIT notice for the portions derived from WorkOS AuthKit.
+
+- [#196](https://github.com/withzeusai/hercules-js/pull/196) [`0cce356`](https://github.com/withzeusai/hercules-js/commit/0cce356821f1ea041ef51ae4f44cdf482b18980c) Thanks [@grant0417](https://github.com/grant0417)! - `HerculesAuthProvider` now notices a session that ends while the tab is in use, not only when the tab regains focus. When a token read comes back empty while a user is shown (the session expired, was revoked, or no longer unseals after a cookie password rotation), the provider runs the same session check it runs on focus, and if the server confirms there is no session it moves to signed out and calls `onSessionExpired` (or reloads). Before, the page kept showing the user while their tokens were gone.
+
+## 0.7.0
+
+### Minor Changes
+
+- [#169](https://github.com/withzeusai/hercules-js/pull/169) [`9fbb9e6`](https://github.com/withzeusai/hercules-js/commit/9fbb9e66763a897c4598a156f8d6151aafd81667) Thanks [@adrian-hercules](https://github.com/adrian-hercules)! - Require an explicit sign-in and stop framed sign-out from breaking the app.
+
+  - Every authorization request now sends OIDC `prompt=login`. The provider keeps its own single-sign-on session, so a sign-in previously returned whichever account was already signed in there without asking. `getSignInUrl`, `getSignUpUrl`, `getAuthorizationUrl`, and `handleSignInRoute` accept a new `prompt` option to override it (`select_account`, `consent`, `none`), or an empty string to send no `prompt`. `maxAge` is unchanged and can be combined with it.
+  - `useAuth().signOut()` inside an iframe, such as the App Builder preview, no longer navigates the frame to the hosted end-session page, which refuses to be framed. Framed apps send the end-session request in the background and navigate to their own post-logout destination. Top-level sign-out is unchanged.
+
+### Patch Changes
+
+- [#150](https://github.com/withzeusai/hercules-js/pull/150) [`e1248f0`](https://github.com/withzeusai/hercules-js/commit/e1248f0fd21f3a63c77966bfbcabaee6a482b471) Thanks [@adrian-hercules](https://github.com/adrian-hercules)! - Keep the sign-out error fallback on the current app origin. Reject executable schemes and external return targets when the sign-out request fails.
+
 ## 0.6.0
 
 ### Minor Changes

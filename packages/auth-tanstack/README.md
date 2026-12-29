@@ -17,7 +17,7 @@ Peer dependencies: `@tanstack/react-router`, `@tanstack/react-start`, and — on
 | `HERCULES_AUTH_ISSUER_URL`               | yes      | OIDC issuer used for discovery (`{issuer}/.well-known/openid-configuration`). For Amazon Cognito this is the user-pool issuer (`https://cognito-idp.<region>.amazonaws.com/<userPoolId>`), not the hosted-UI domain. |
 | `HERCULES_AUTH_CLIENT_ID`                | yes      | OAuth client ID.                                                                                                                                                                                                     |
 | `HERCULES_AUTH_CLIENT_SECRET`            | no       | OAuth client secret. Omit for a public (PKCE-only) client.                                                                                                                                                           |
-| `HERCULES_AUTH_COOKIE_PASSWORD`          | yes      | Secret used to seal the session cookie (AES-256-GCM). Must be at least 32 characters.                                                                                                                                |
+| `HERCULES_AUTH_COOKIE_PASSWORD`          | yes      | Random secret the session-cookie key (AES-256-GCM) is derived from with HKDF. Must be at least 32 characters. It is not stretched, so use generated random bytes, not a passphrase. Changing it signs everyone out.  |
 | `HERCULES_AUTH_REDIRECT_URI`             | no       | Public callback URL. Environment fallback for the `herculesAuthMiddleware({ redirectUri })` option (the option wins).                                                                                                |
 | `HERCULES_AUTH_POST_LOGOUT_REDIRECT_URI` | no       | Where the provider returns the user after sign-out. Environment fallback for the `herculesAuthMiddleware({ postLogoutRedirectUri })` option (the option wins). Defaults to the app's own origin.                     |
 | `HERCULES_AUTH_COOKIE_MAX_AGE`           | no       | Session cookie lifetime in seconds. Defaults to ~400 days — the cookie deliberately outlives the access token so the sealed refresh token can sign an idle user back in.                                             |
@@ -97,14 +97,35 @@ handleCallbackRoute({
   // Always anchored to the callback's origin — an absolute URL cannot redirect off-site.
   returnPathname: "/dashboard",
   // Inspect the token response (e.g. to provision the user) before the session is sealed.
+  // If it throws, sign-in fails with reason on_success_failed and no session is set.
   onSuccess: async ({ accessToken, idToken, refreshToken, claims }) => {},
   // Where to send the user when the callback fails (302). Ignored when onError is set.
   errorRedirectUrl: "/sign-in?error=auth_failed",
-  // Full control over failure responses. Receives typed errors —
-  // OAuthStateMismatchError, PKCECookieMissingError — or the underlying exchange error.
-  onError: async ({ error, request }) => new Response("Sign-in failed", { status: 400 }),
+  // Full control over failure responses. `reason` says what went wrong (see below);
+  // `error` is a typed error (OAuthProviderError, OAuthStateMismatchError,
+  // PKCECookieMissingError) or the underlying exchange error.
+  onError: async ({ reason, error, request, returnPathname }) =>
+    new Response("Sign-in failed", { status: 400 }),
 });
 ```
+
+#### When the callback fails
+
+Without `onError` or `errorRedirectUrl`, every failure sends the user back into the app instead of showing an error body. They return to the page the sign-in started from (the flow's `returnPathname`, anchored to your origin), or `/` when that is unknown, with an `auth_error` query parameter naming the reason:
+
+| `auth_error`            | When                                                                                                                                                                                                  |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `access_denied`         | The user canceled or refused at the provider.                                                                                                                                                         |
+| `provider_error`        | The provider returned another OAuth error instead of a code (e.g. `login_required` after `prompt: "none"`).                                                                                           |
+| `invalid_callback`      | The callback URL has no `state` or no `code`, such as a bookmarked `/auth/callback`.                                                                                                                  |
+| `sign_in_expired`       | No sign-in is pending for this `state`: it took longer than 10 minutes, was evicted because more than 10 sign-ins were pending, already completed (a reloaded callback), or its cookie is unreadable. |
+| `token_exchange_failed` | The provider refused the authorization code or could not be reached. A common cause is two overlapping loads of the callback, where the second reused a code the first had already spent.             |
+| `on_success_failed`     | Your `onSuccess` threw (e.g. provisioning the user failed, or the app rejected them).                                                                                                                 |
+| `session_failed`        | The session could not be sealed (e.g. a missing or short cookie password).                                                                                                                            |
+
+The value is always one of these seven, never provider or error text, so it is safe to show a message for it. Read it with `AUTH_ERROR_PARAM` (exported from the root entry), and if a guard starts sign-in automatically, skip that while `auth_error` is present, or a user who cancels is sent straight back to the provider.
+
+Handle `on_success_failed` in `onError` when you want to show the user why your `onSuccess` refused them, since the redirect carries only the reason. No failure sets a session cookie, and a session the browser already had from an earlier sign-in is left as it was. Every failure is logged (the first four as warnings, the rest as errors), and the failed flow's PKCE cookie is expired on whatever response is returned.
 
 ### 3. Sign-in route
 
@@ -159,12 +180,18 @@ export const Route = createFileRoute("/dashboard")({
 import { useAuth } from "@usehercules/auth-tanstack/client";
 
 function ProfileButton() {
-  const { user, loading, signOut } = useAuth();
+  const { user, loading, signOut, signOutPending } = useAuth();
   if (loading) return <span>Loading…</span>;
-  if (!user) return <a href="/auth/sign-in">Sign in</a>;
-  return <button onClick={() => signOut()}>Sign out ({user.email})</button>;
+  if (!user && !signOutPending) return <a href="/auth/sign-in">Sign in</a>;
+  return (
+    <button onClick={() => signOut().catch(() => alert("Please try signing out again."))}>
+      Sign out{user && ` (${user.email})`}
+    </button>
+  );
 }
 ```
+
+The app session can end before the login gate clears its cookie. If `signOut()` rejects, keep offering Sign out while `signOutPending` is true. A reload can restore the retry from tab storage. Only the flag is saved. Continue to use `user` to decide whether to show private data.
 
 With `useAuth({ ensureSignedIn: true })` the hook re-fetches auth once when there is no user. It does not itself redirect, so `user` stays nullable even after `loading` settles — gate on `loading` and send signed-out users to sign-in yourself.
 
@@ -182,7 +209,7 @@ await fetch("/api/data", { headers: { Authorization: `Bearer ${token}` } });
 
 ### Require a recent login for sensitive actions
 
-`useRecentAuth` (client) is presentation-only; `checkRecentAuth` (server) is the enforcement half. Both judge the `auth_time` claim and fail closed.
+`useRecentAuth` (client) is presentation-only; `checkRecentAuth` (server) is the enforcement half. Both judge the `auth_time` claim, preferring the ID token's (OIDC puts it there; many access tokens lack it), and fail closed.
 
 ```ts
 import { checkRecentAuth, getSignInUrl } from "@usehercules/auth-tanstack";
@@ -209,6 +236,12 @@ export const Route = createFileRoute("/logout")({
 });
 ```
 
+Sign-out clears the app's session and pending sign-in cookies. It leaves a
+random, HTTP-only cookie so the SDK can ignore a callback or refresh that
+arrives after sign-out. This cookie contains no credentials and expires 400 days
+after sign-out. If it expires or is cleared while a later session is active,
+the user needs to sign in again.
+
 **Where the user lands afterwards.** The SDK sends the app's origin as
 `post_logout_redirect_uri` (or `postLogoutRedirectUri` when configured, or
 `signOut({ returnTo })` when passed). OIDC RP-Initiated Logout requires that
@@ -221,6 +254,11 @@ resolved against the app's own origin; use `postLogoutRedirectUri` to land on a
 different host, or to pin the exact spelling when your provider registered the
 trailing-slash form (an absolute value there is sent verbatim).
 
+**Inside an iframe.** The provider's end-session page refuses to be framed, so
+`useAuth().signOut()` in a framed app sends the end-session request in the
+background and navigates the frame to its own post-logout destination instead.
+Top-level sign-out is unchanged.
+
 ## API
 
 **`@usehercules/auth-tanstack`**
@@ -229,10 +267,12 @@ trailing-slash form (an absolute value there is sent verbatim).
 - Route handlers: `handleSignInRoute`, `handleCallbackRoute`
 - Server functions: `getAuth`, `signOut`, `getSignInUrl`, `getSignUpUrl`, `getAuthorizationUrl`, `checkRecentAuth`
 - Actions (server functions backing the client hooks, exported for direct use): `getAuthAction`, `checkSessionAction`, `getAccessTokenAction`, `refreshAccessTokenAction`, `getIdTokenAction`, `refreshIdTokenAction`, `refreshAuthAction`
-- Errors: `OAuthStateMismatchError`, `PKCECookieMissingError`
-- Types: `User`, `Session`, `Impersonator`, `UserInfo`, `NoUserInfo`, `ClientUserInfo`, `AuthResult`, `BaseTokenClaims`, `CustomClaims`, `GetAuthURLOptions`, `SignInUrlOptions`, `RecentAuthResult`, `HandleSignInOptions`, `HandleCallbackOptions`, `HandleAuthSuccessData`, `HerculesAuthMiddlewareOptions`
+- Errors: `OAuthProviderError`, `OAuthStateMismatchError`, `PKCECookieMissingError`, and `AUTH_ERROR_PARAM` (the query parameter a failed callback adds)
+- Types: `User`, `Session`, `Impersonator`, `UserInfo`, `NoUserInfo`, `ClientUserInfo`, `AuthResult`, `BaseTokenClaims`, `CustomClaims`, `GetAuthURLOptions`, `SignInUrlOptions`, `RecentAuthResult`, `AuthPrompt`, `HandleSignInOptions`, `HandleCallbackOptions`, `CallbackErrorParams`, `CallbackErrorReason`, `HandleAuthSuccessData`, `HerculesAuthMiddlewareOptions`
 
-Authorization URL options (`getSignInUrl`, `getSignUpUrl`, `getAuthorizationUrl`, `handleSignInRoute`): `returnPathname`, `redirectUri`, `scope`, `maxAge` (OIDC `max_age`), `loginHint` (OIDC `login_hint`), and — on `getAuthorizationUrl` — `screenHint`.
+Authorization URL options (`getSignInUrl`, `getSignUpUrl`, `getAuthorizationUrl`, `handleSignInRoute`): `returnPathname`, `redirectUri`, `scope`, `maxAge` (OIDC `max_age`), `loginHint` (OIDC `login_hint`), `prompt` (OIDC `prompt`), and — on `getAuthorizationUrl` — `screenHint`.
+
+Every sign-in sends `prompt=login` unless you pass `prompt`, so the user signs in explicitly instead of silently reusing an account already signed in at the provider. Pass `select_account`, `consent`, or `none` to change that, or an empty string to send no `prompt`.
 
 **`@usehercules/auth-tanstack/client`**
 
@@ -243,4 +283,7 @@ Authorization URL options (`getSignInUrl`, `getSignUpUrl`, `getAuthorizationUrl`
 
 ## License
 
-MIT
+MIT. Portions are derived from WorkOS's
+[`@workos/authkit-tanstack-react-start`](https://github.com/workos/authkit-tanstack-start)
+and [`@workos/authkit-session`](https://github.com/workos/authkit-session),
+also MIT; see [LICENSE](./LICENSE) for both notices.

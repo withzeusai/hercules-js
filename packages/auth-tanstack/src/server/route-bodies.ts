@@ -1,22 +1,43 @@
 import * as client from "openid-client";
 import {
   DEFAULT_REDIRECT,
-  MAX_PENDING_SIGN_INS,
-  PKCE_COOKIE_PREFIX,
   SIGN_IN_COOKIE_MAX_AGE,
+  type PkceState,
+  clientAuthHint,
   decodePkceState,
-  encodePkceState,
+  encodePkceCookie,
   getConfig,
   pkceCookieName,
   sessionCookieDomain,
   sessionCookieMaxAge,
+  staleSignInCookieNames,
 } from "./config";
-import { parseCookieNames, parseCookies, serializeCookie } from "./cookie-utils";
-import { OAuthStateMismatchError, PKCECookieMissingError } from "./errors";
-import { cookieSecurity, resolveCallbackUrl, resolveOrigin, resolveRedirectUri } from "./request-url";
+import { parseCookies, serializeCookie } from "./cookie-utils";
+import {
+  AUTH_ERROR_PARAM,
+  OAuthProviderError,
+  OAuthStateMismatchError,
+  PKCECookieMissingError,
+} from "./errors";
+import {
+  cookieSecurity,
+  resolveCallbackUrl,
+  resolveOrigin,
+  resolveRedirectUri,
+} from "./request-url";
 import { authorizationParameters } from "./server-fn-bodies";
-import { type SessionData, sealSession, serializeSessionCookies } from "./session";
-import type { HandleAuthSuccessData, HandleCallbackOptions, HandleSignInOptions } from "./types";
+import {
+  type SessionData,
+  logoutGeneration,
+  sealSession,
+  serializeSessionCookies,
+} from "./session";
+import type {
+  CallbackErrorReason,
+  HandleAuthSuccessData,
+  HandleCallbackOptions,
+  HandleSignInOptions,
+} from "./types";
 
 // Bodies for the route handlers in `server.ts`, loaded via dynamic import so
 // the root barrel never statically reaches openid-client — see the note there.
@@ -55,56 +76,107 @@ function withDeletedCookie(response: Response, name: string): Response {
   }
 }
 
+/** A callback failure, before the caller's preferences shape the response. */
+interface CallbackFailure {
+  reason: CallbackErrorReason;
+  /** Logged with the reason. Never sent to the browser. */
+  message: string;
+  /** Handed to `onError` and logged alongside `message`. */
+  error?: unknown;
+  /**
+   * The failed flow's verifier cookie. It is expired on whichever response is
+   * returned (including one produced by `onError`), so a failed flow never
+   * strands its verifier; other pending sign-in flows are left untouched.
+   */
+  clearCookieName?: string;
+  /** The failed flow's sealed PKCE state, when its cookie was readable. */
+  pkce?: PkceState;
+}
+
+/**
+ * Failures that are usually the user's own doing (a cancel, a stale tab), so
+ * they are logged as warnings. The rest point at the provider, the server, or
+ * the app's own callback code, and are logged as errors.
+ */
+const USER_CAUSED_REASONS: ReadonlySet<CallbackErrorReason> = new Set([
+  "access_denied",
+  "provider_error",
+  "invalid_callback",
+  "sign_in_expired",
+]);
+
 /**
  * Resolve a callback failure into a Response, honoring the caller's error
  * handling preferences (see {@link HandleCallbackOptions}). `onError` wins over
- * `errorRedirectUrl`, which in turn wins over the default JSON error response.
+ * `errorRedirectUrl`, which in turn wins over the default: a redirect back into
+ * the app with the reason in `auth_error`, so an end user never lands on an
+ * error body.
  *
- * When `clearCookieName` is given (the failed flow's verifier cookie) it is
- * expired on whichever response is returned — including one produced by
- * `onError` — so a failed flow never strands its verifier; other pending
- * sign-in flows are left untouched.
+ * No failure has set a session cookie by the time it gets here: the callback
+ * sets one only after the exchange, `onSuccess`, and sealing all succeed. A
+ * session the browser already had from an earlier sign-in is left alone,
+ * because this failed sign-in did not change it.
  */
 async function handleError(
   request: Request,
-  status: 400 | 500,
-  message: string,
-  error: unknown,
+  failure: CallbackFailure,
   options?: HandleCallbackOptions,
-  clearCookieName?: string,
 ): Promise<Response> {
-  // Always log before the response is shaped by caller preferences — otherwise
+  const { reason, message, error, clearCookieName, pkce } = failure;
+
+  // Always log before the response is shaped by caller preferences, otherwise
   // the failure is invisible whenever it's surfaced as a redirect or a generic
-  // message. Include the underlying error when there is one.
+  // message.
+  const log = USER_CAUSED_REASONS.has(reason) ? console.warn : console.error;
   if (error !== undefined) {
-    console.error(`[auth-tanstack] ${message} (HTTP ${status}):`, error);
+    log(`[auth-tanstack] Sign-in callback failed (${reason}): ${message}`, error);
   } else {
-    console.error(`[auth-tanstack] ${message} (HTTP ${status})`);
+    log(`[auth-tanstack] Sign-in callback failed (${reason}): ${message}`);
   }
 
-  // `onError` is intentionally not wrapped — errors it throws propagate.
+  // `onError` is intentionally not wrapped: errors it throws propagate.
   if (options?.onError) {
-    const response = await options.onError({ error, request });
+    const response = await options.onError({
+      error,
+      request,
+      reason,
+      returnPathname: pkce?.returnPathname,
+    });
     return clearCookieName ? withDeletedCookie(response, clearCookieName) : response;
   }
 
   if (options?.errorRedirectUrl) {
     try {
       const location = new URL(options.errorRedirectUrl, resolveOrigin(request)).toString();
-      const headers = new Headers({ Location: location });
-      if (clearCookieName) deleteCookie(headers, clearCookieName);
-      return new Response(null, { status: 302, headers });
+      return redirectResponse(location, clearCookieName);
     } catch {
-      // Malformed config value — warn and fall back to the JSON error response.
+      // Malformed config value: warn and fall back to the default response.
       console.warn(
         `[auth-tanstack] Ignoring malformed errorRedirectUrl: ${options.errorRedirectUrl}`,
       );
     }
   }
 
-  const headers = new Headers({ "Content-Type": "application/json" });
+  // Back to where the sign-in started, anchored to the app's origin (the same
+  // origin a successful callback redirects to) so a poisoned returnPathname
+  // cannot send the user off-site.
+  const origin = resolveCallbackUrl(request, pkce?.redirectUri).origin;
+  let location: URL;
+  try {
+    location = buildRedirectUrl(origin, pkce?.returnPathname ?? DEFAULT_REDIRECT);
+  } catch {
+    // A returnPathname the URL parser rejects (e.g. a bad host): go home.
+    location = buildRedirectUrl(origin, DEFAULT_REDIRECT);
+  }
+  location.searchParams.set(AUTH_ERROR_PARAM, reason);
+  return redirectResponse(location.toString(), clearCookieName);
+}
+
+/** A 302 to `location`, expiring `clearCookieName` when given. */
+function redirectResponse(location: string, clearCookieName?: string): Response {
+  const headers = new Headers({ Location: location });
   if (clearCookieName) deleteCookie(headers, clearCookieName);
-  return new Response(JSON.stringify({ error: message }), { status, headers });
+  return new Response(null, { status: 302, headers });
 }
 
 /**
@@ -160,14 +232,17 @@ export async function handleSignInInternal(
   // when the app is embedded cross-site; over plain HTTP (local dev) fall back
   // to Lax. Overridable via herculesAuthMiddleware({ cookieSameSite }).
   const { secure, sameSite } = cookieSecurity(request);
+  const cookieName = pkceCookieName(state);
+  const cookies = parseCookies(request.headers.get("cookie") ?? "");
   headers.append(
     "Set-Cookie",
     serializeCookie(
-      pkceCookieName(state),
-      encodePkceState({
+      cookieName,
+      encodePkceCookie(cookieName, {
         verifier: codeVerifier,
         returnPathname: options?.returnPathname,
         redirectUri,
+        logoutGeneration: logoutGeneration(cookies),
       }),
       {
         httpOnly: true,
@@ -180,13 +255,9 @@ export async function handleSignInInternal(
   );
 
   // Bound the number of pending verifier cookies. Abandoned flows would
-  // otherwise linger until they expire and could overflow the cookie header; we
-  // can't tell their age, so once over the cap we expire the surplus and keep
-  // this fresh flow plus a handful of genuinely concurrent ones.
-  const pending = parseCookieNames(request.headers.get("cookie") ?? "").filter((name) =>
-    name.startsWith(PKCE_COOKIE_PREFIX),
-  );
-  for (const name of pending.slice(MAX_PENDING_SIGN_INS - 1)) {
+  // otherwise linger until they expire and could overflow the cookie header,
+  // so once over the cap expire the oldest and keep the most recent flows.
+  for (const name of staleSignInCookieNames(Object.keys(cookies))) {
     deleteCookie(headers, name);
   }
 
@@ -207,43 +278,85 @@ export async function handleCallbackInternal(
   // and tells concurrent flows apart. Pass `state` as `expectedState` so the
   // grant also rejects a response whose `state` is missing or mismatched.
   const state = url.searchParams.get("state");
-  if (!state) {
+  const verifierCookieName = state ? pkceCookieName(state) : undefined;
+  const cookies = parseCookies(request.headers.get("cookie") ?? "");
+  const verifierCookie = verifierCookieName ? cookies[verifierCookieName] : undefined;
+  // A cookie that cannot be decoded is as dead as a missing one, but is still
+  // expired below so it stops riding along on every request.
+  const pkce = verifierCookie ? decodePkceState(verifierCookie) : undefined;
+  // Expire the flow's verifier on error responses only when it exists.
+  const clearCookieName = verifierCookie ? verifierCookieName : undefined;
+
+  // The provider declined to issue a code: the user cancelled (`access_denied`)
+  // or it could not complete the request. Report its reason rather than a
+  // generic missing-code error, and evict the dead flow's verifier.
+  const providerError = url.searchParams.get("error");
+  if (providerError) {
     return handleError(
       request,
-      400,
-      "Missing state parameter",
-      new OAuthStateMismatchError("Missing state parameter"),
+      {
+        reason: providerError === "access_denied" ? "access_denied" : "provider_error",
+        message: `Provider returned ${JSON.stringify(providerError)}`,
+        error: new OAuthProviderError(
+          providerError,
+          url.searchParams.get("error_description") ?? undefined,
+        ),
+        clearCookieName,
+        pkce,
+      },
       options,
     );
   }
 
-  const verifierCookieName = pkceCookieName(state);
-  const verifierCookie = parseCookies(request.headers.get("cookie") ?? "")[verifierCookieName];
-  // Expire the flow's verifier on error responses only when it exists.
-  const clearName = verifierCookie ? verifierCookieName : undefined;
+  if (!state || !verifierCookieName) {
+    return handleError(
+      request,
+      {
+        reason: "invalid_callback",
+        message: "Missing state parameter",
+        error: new OAuthStateMismatchError("Missing state parameter"),
+      },
+      options,
+    );
+  }
 
   const code = url.searchParams.get("code");
   if (!code) {
-    // The flow is dead without a code — evict its verifier rather than leaving
+    // The flow is dead without a code: evict its verifier rather than leaving
     // it to linger until it times out.
-    return handleError(request, 400, "Missing code parameter", undefined, options, clearName);
+    return handleError(
+      request,
+      { reason: "invalid_callback", message: "Missing code parameter", clearCookieName, pkce },
+      options,
+    );
   }
 
   if (!verifierCookie) {
     return handleError(
       request,
-      400,
-      "Unknown or expired sign-in state",
-      new PKCECookieMissingError(),
+      {
+        reason: "sign_in_expired",
+        message: "Unknown or expired sign-in state",
+        error: new PKCECookieMissingError(),
+      },
       options,
     );
   }
 
-  const {
-    verifier: pkceCodeVerifier,
-    returnPathname,
-    redirectUri: sealedRedirectUri,
-  } = decodePkceState(verifierCookie);
+  if (!pkce || pkce.logoutGeneration !== logoutGeneration(cookies)) {
+    return handleError(
+      request,
+      {
+        reason: "sign_in_expired",
+        message: "Invalid or expired sign-in state",
+        error: new PKCECookieMissingError(),
+        clearCookieName,
+      },
+      options,
+    );
+  }
+
+  const { verifier: pkceCodeVerifier, returnPathname, redirectUri: sealedRedirectUri } = pkce;
   const checks: client.AuthorizationCodeGrantChecks = { pkceCodeVerifier, expectedState: state };
 
   // authorizationCodeGrant derives the token request's redirect_uri from this
@@ -259,7 +372,19 @@ export async function handleCallbackInternal(
     const config = await getConfig();
     tokens = await client.authorizationCodeGrant(config, callbackUrl, checks);
   } catch (error) {
-    return handleError(request, 500, "Token exchange failed", error, options, verifierCookieName);
+    const hint = clientAuthHint(error);
+    if (hint) console.error(hint);
+    return handleError(
+      request,
+      {
+        reason: "token_exchange_failed",
+        message: "Token exchange failed",
+        error,
+        clearCookieName: verifierCookieName,
+        pkce,
+      },
+      options,
+    );
   }
 
   const claims = tokens.claims();
@@ -275,7 +400,24 @@ export async function handleCallbackInternal(
     state,
   };
 
-  await options?.onSuccess?.(data);
+  // A throwing onSuccess (e.g. failed user provisioning) fails the sign-in
+  // like any other callback error: through onError/errorRedirectUrl, with the
+  // verifier cleared and no session sealed.
+  try {
+    await options?.onSuccess?.(data);
+  } catch (error) {
+    return handleError(
+      request,
+      {
+        reason: "on_success_failed",
+        message: "onSuccess failed",
+        error,
+        clearCookieName: verifierCookieName,
+        pkce,
+      },
+      options,
+    );
+  }
 
   // Persist the tokens as a sealed session so getAuth()/signOut() can recover
   // identity and refresh. Derive an absolute expiry for the refresh-on-read
@@ -290,6 +432,7 @@ export async function handleCallbackInternal(
 
   const session: SessionData = {
     accessToken: tokens.access_token,
+    logoutGeneration: pkce.logoutGeneration,
     idToken: tokens.id_token,
     refreshToken: tokens.refresh_token,
     expiresAt,
@@ -301,11 +444,14 @@ export async function handleCallbackInternal(
   } catch (error) {
     return handleError(
       request,
-      500,
-      "Failed to persist session",
-      error,
+      {
+        reason: "session_failed",
+        message: "Failed to persist session",
+        error,
+        clearCookieName: verifierCookieName,
+        pkce,
+      },
       options,
-      verifierCookieName,
     );
   }
 
@@ -324,7 +470,7 @@ export async function handleCallbackInternal(
   const domain = sessionCookieDomain();
   const headers = new Headers({ Location: destination.toString() });
 
-  const existingNames = parseCookieNames(request.headers.get("cookie") ?? "");
+  const existingNames = Object.keys(cookies);
   for (const header of serializeSessionCookies(
     sealed,
     {
@@ -336,6 +482,7 @@ export async function handleCallbackInternal(
       ...(domain ? { domain } : {}),
     },
     existingNames,
+    session.logoutGeneration,
   )) {
     headers.append("Set-Cookie", header);
   }

@@ -1,5 +1,61 @@
 # @usehercules/auth
 
+## 1.3.4
+
+### Patch Changes
+
+- [#287](https://github.com/withzeusai/hercules-js/pull/287) [`a529c13`](https://github.com/withzeusai/hercules-js/commit/a529c13a7e73fe47ae220ed6b59832c8830940c5) Thanks [@sam0x17](https://github.com/sam0x17)! - Use `useAuth().signOutPending` to keep a sign-out button available if clearing the login cookie fails after the app session ends. The flag survives a reload when tab storage is available. TanStack clears the user and tokens when the app signs out. React also preserves the sign-in return path when a token refresh finishes during backend sync.
+
+## 1.3.3
+
+### Patch Changes
+
+- [#286](https://github.com/withzeusai/hercules-js/pull/286) [`d18dbe0`](https://github.com/withzeusai/hercules-js/commit/d18dbe02985ad9403e1795e6357baa28321e0b82) Thanks [@sam0x17](https://github.com/sam0x17)! - React sign-in can finish after a slow token exchange or backend confirmation, even after the retry button appears. Sign-out clears local authentication state before contacting the provider and clears the hosted app's login cookie. TanStack sign-out also cancels pending sign-ins and keeps delayed callbacks and refresh responses from restoring an old session.
+
+## 1.3.2
+
+### Patch Changes
+
+- [#245](https://github.com/withzeusai/hercules-js/pull/245) [`0310d45`](https://github.com/withzeusai/hercules-js/commit/0310d4573493281980ea4e121d2061b95fd2a277) Thanks [@delbyte](https://github.com/delbyte)! - Restart sign-in after a stale callback every time a sign-in completes, not once per tab. Going Back to the sign-in page and tapping Continue no longer shows "No matching state found in storage" after the first time.
+
+## 1.3.1
+
+### Patch Changes
+
+- [#236](https://github.com/withzeusai/hercules-js/pull/236) [`a839065`](https://github.com/withzeusai/hercules-js/commit/a8390653b2fec4aae7eb899aebe630061d418811) Thanks [@delbyte](https://github.com/delbyte)! - Drop the `zod` dependency. `useAuthCallback` used it for one check, reading the `message` string from a `ConvexError`, and the namespace import pulled about 25 KB gzipped of zod into every app's first page load. A plain type check now does the same job.
+
+## 1.3.0
+
+### Minor Changes
+
+- [#210](https://github.com/withzeusai/hercules-js/pull/210) [`134c5c3`](https://github.com/withzeusai/hercules-js/commit/134c5c371fbe61b218c693ae259bab1961c43c41) Thanks [@grant0417](https://github.com/grant0417)! - Export `useBackendAuth` from `@usehercules/auth/react`: the hook `ConvexProviderWithHerculesAuth` gives Convex, `{ isLoading, isAuthenticated, fetchAccessToken }`, so any backend whose auth provider takes Convex's hook can sign users in with Hercules. Olympus's `OlympusProviderWithAuth` takes it as it is: `<OlympusProviderWithAuth client={client} useAuth={useBackendAuth}>`. `ConvexProviderWithHerculesAuth` now uses the same hook and behaves as before, including its retries of a token renewal that fails for a transient reason.
+
+### Patch Changes
+
+- [#211](https://github.com/withzeusai/hercules-js/pull/211) [`81c841c`](https://github.com/withzeusai/hercules-js/commit/81c841cc36e6fb41be64c5d22f3109d3cd1163b0) Thanks [@delbyte](https://github.com/delbyte)! - `ConvexProviderWithHerculesAuth` now retries a token renewal that fails for a transient reason, such as a dropped connection, a timeout, a 5xx, or the browser being offline, instead of handing Convex a null token. Convex reads null as signed out and does not ask again, so a brief network drop, like a laptop waking from sleep, used to sign the user out of Convex until the page reloaded. It retries twice with a short backoff, and while offline waits for the browser's `online` event. An OAuth error such as `invalid_grant`, or any other 4xx, still ends the session immediately.
+
+## 1.2.2
+
+### Patch Changes
+
+- [#181](https://github.com/withzeusai/hercules-js/pull/181) [`9f1e77a`](https://github.com/withzeusai/hercules-js/commit/9f1e77af6768bb6e7eeb633ee8658eda46e7820d) Thanks [@delbyte](https://github.com/delbyte)! - Give `useAuthCallback` at least 60 seconds for each step after the sign-in tokens are saved: waiting for the backend, such as Convex, to accept the token, and running `onSync`. Each step previously got the same 20 second `timeoutMs` as the token exchange, so a slow Convex connection, which happens on Safari, showed "Authentication timed out" even though sign-in had already succeeded. The token exchange still times out after `timeoutMs`, and a `timeoutMs` above 60 seconds still applies to every step.
+
+- [#141](https://github.com/withzeusai/hercules-js/pull/141) [`c5ad544`](https://github.com/withzeusai/hercules-js/commit/c5ad5449403b0c40f77efb86b498bf5bb75ae789) Thanks [@delbyte](https://github.com/delbyte)! - Start `automaticSilentRenew: true` renewal when `HerculesAuthProvider` mounts and stop it when it unmounts. Under React Strict Mode the provider's initializer runs twice, and both `UserManager` instances started renewing with the same refresh token.
+
+## 1.2.1
+
+### Patch Changes
+
+- [#167](https://github.com/withzeusai/hercules-js/pull/167) [`b6ebb11`](https://github.com/withzeusai/hercules-js/commit/b6ebb11e9eae9c3cc1cd716e16f931ff50daef73) Thanks [@delbyte](https://github.com/delbyte)! - Stop `HerculesAuthProvider` from crashing with `SecurityError: The operation is insecure.` when the browser blocks `localStorage`, such as in a third-party iframe with third-party cookies blocked. The provider now falls back to `sessionStorage`, where sign-in still completes, and then to in-memory storage, where the app renders but a redirect sign-in cannot complete in that frame. Behavior is unchanged when `localStorage` is available, and a `userStore` or `stateStore` you pass is still used as is.
+
+- [#160](https://github.com/withzeusai/hercules-js/pull/160) [`3129b5c`](https://github.com/withzeusai/hercules-js/commit/3129b5cb96601121ae648248a614062acf0c7776) Thanks [@delbyte](https://github.com/delbyte)! - Show a minimal loading spinner while `HerculesAuthProvider` restores an expired session, instead of a blank page. Pass `loadingFallback` to render your own UI, or `loadingFallback={null}` to keep the previous behavior.
+
+- [#163](https://github.com/withzeusai/hercules-js/pull/163) [`8f4c5cb`](https://github.com/withzeusai/hercules-js/commit/8f4c5cb37a6a5fa0585ccbe8ce116ddcdeb46ed0) Thanks [@delbyte](https://github.com/delbyte)! - Stop redirect sign-out from navigating an app inside an iframe, such as the App Builder preview, to the hosted end-session page, which refuses to be framed. Framed apps now send the end-session request in the background and sign out locally. Top-level sign-out and `redirectTarget: "top"` are unchanged.
+
+- [#161](https://github.com/withzeusai/hercules-js/pull/161) [`d88e235`](https://github.com/withzeusai/hercules-js/commit/d88e23507858f22102199365385081bb14da5fd8) Thanks [@delbyte](https://github.com/delbyte)! - Restart sign-in once when `useAuthCallback` receives a callback whose OIDC state is missing from this browser, such as an email verification link opened in a different browser or in-app webview. The orphaned code is dropped from the URL and never redeemed. A second missing-state failure in the same tab shows the existing error screen.
+
+- [#159](https://github.com/withzeusai/hercules-js/pull/159) [`c6ea27f`](https://github.com/withzeusai/hercules-js/commit/c6ea27f3597462f8714b7d42d34cc33200127fe2) Thanks [@delbyte](https://github.com/delbyte)! - Use the hosted sign-out confirmation flow when a refreshed ID token no longer identifies a browser session. Preserve configured token revocation and normal session-bound sign-out.
+
 ## 1.2.0
 
 ### Minor Changes

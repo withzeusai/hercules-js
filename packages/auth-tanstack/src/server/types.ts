@@ -1,5 +1,25 @@
 import type { IDToken } from "openid-client";
 
+/**
+ * OIDC `prompt` values. Space-delimited combinations (e.g. `login consent`)
+ * are also accepted.
+ */
+export type AuthPrompt = "login" | "none" | "consent" | "select_account" | (string & {});
+
+/**
+ * Both of the session's tokens and the server's clock, as returned to the
+ * client token stores. Internal: not exported from the package entry points.
+ */
+export interface SessionTokens {
+  accessToken?: string;
+  idToken?: string;
+  /**
+   * Server time (ms since the epoch) when the tokens were read. The client
+   * judges token expiry on this clock rather than its own, which may be wrong.
+   */
+  serverTime: number;
+}
+
 export interface HandleSignInOptions {
   /**
    * Callback URL the provider redirects back to after authentication. Accepts
@@ -29,21 +49,102 @@ export interface HandleSignInOptions {
   maxAge?: number;
   /** OIDC `login_hint`: pre-fill the provider's login form (e.g. an email). */
   loginHint?: string;
+  /**
+   * OIDC `prompt`. Defaults to `login`, so the user signs in explicitly instead
+   * of silently reusing the provider's existing session. Pass `select_account`,
+   * `consent`, or `none` to change that, or an empty string to send no `prompt`.
+   */
+  prompt?: AuthPrompt;
+}
+
+/**
+ * Why a callback failed, passed to {@link HandleCallbackOptions.onError}.
+ *
+ * By default every failure sends the user back into the app with the reason
+ * in the `auth_error` query parameter (see
+ * {@link HandleCallbackOptions.onError}), never to an error body. The first
+ * four are usually the user's own doing and are logged as warnings; the rest
+ * are logged as errors.
+ *
+ * - `access_denied`: the user canceled or refused at the provider.
+ * - `provider_error`: the provider returned another OAuth error instead of a
+ *   code (e.g. `login_required` after `prompt=none`).
+ * - `invalid_callback`: the callback URL had no `state` or no `code`, such as
+ *   a bookmarked or hand-typed `/auth/callback`.
+ * - `sign_in_expired`: no usable sign-in is pending for this `state`. The
+ *   sign-in took longer than 10 minutes, was evicted by newer sign-ins in other
+ *   tabs, was started in another browser, already completed (a reloaded
+ *   callback), or its cookie could not be read.
+ * - `token_exchange_failed`: the provider rejected the authorization code or
+ *   could not be reached. A common cause is two overlapping loads of the
+ *   callback URL: the second arrives before the first has finished and
+ *   presents a code the first already spent.
+ * - `on_success_failed`: {@link HandleCallbackOptions.onSuccess} threw (e.g.
+ *   provisioning the user failed, or the app rejected them). Handle it in
+ *   `onError` to show the user a page of your own with the error's details.
+ * - `session_failed`: the session could not be sealed (e.g. a missing or short
+ *   cookie password).
+ */
+export type CallbackErrorReason =
+  | "access_denied"
+  | "provider_error"
+  | "invalid_callback"
+  | "sign_in_expired"
+  | "token_exchange_failed"
+  | "on_success_failed"
+  | "session_failed";
+
+/** What {@link HandleCallbackOptions.onError} receives. */
+export interface CallbackErrorParams {
+  /**
+   * The underlying error: an `OAuthProviderError`, `OAuthStateMismatchError`,
+   * or `PKCECookieMissingError` for the matching reasons, the token-exchange
+   * error, the error `onSuccess` threw, or the session error otherwise, and
+   * `undefined` for a missing `code`.
+   */
+  error?: unknown;
+  /** The callback request. */
+  request: Request;
+  /** Why the callback failed. */
+  reason: CallbackErrorReason;
+  /**
+   * The `returnPathname` the failed sign-in was started with, when its PKCE
+   * cookie could still be read. Not yet validated: anchor it to your origin
+   * before redirecting to it.
+   */
+  returnPathname?: string;
 }
 
 export interface HandleCallbackOptions {
   returnPathname?: string;
+  /**
+   * Runs after the code exchange, before the session is sealed (e.g. to
+   * provision the user). If it throws, the sign-in fails with reason
+   * `on_success_failed`: no session is set, and the error is handled like any
+   * other callback failure, through `onError`, `errorRedirectUrl`, or the
+   * default redirect back into the app.
+   */
   onSuccess?: (data: HandleAuthSuccessData) => void | Promise<void>;
   /**
-   * Custom error handler. Receives the underlying error and the original
-   * request, returns a Response. Errors thrown from inside `onError` are
-   * NOT caught by the SDK — they propagate up to the runtime. Wrap your
-   * `onError` body in a try/catch if you want different behavior.
+   * Custom error handler. Receives the reason, the underlying error, and the
+   * original request, and returns a Response. Errors thrown from inside
+   * `onError` are NOT caught by the SDK; they propagate up to the runtime.
+   * Wrap your `onError` body in a try/catch if you want different behavior.
    *
    * If both `onError` and `errorRedirectUrl` are provided, `onError` wins
    * and `errorRedirectUrl` is ignored.
+   *
+   * Without either, every failure (see {@link CallbackErrorReason}) redirects
+   * (302) back into the app: to the page the sign-in started from
+   * (its `returnPathname`, anchored to the app's origin) when the flow's PKCE
+   * cookie is readable, else to `/`, with `?auth_error=<reason>` appended so
+   * the app can tell the user what happened. A guard that starts sign-in
+   * automatically should skip doing so when `auth_error` is present, or a user
+   * who cancels is sent straight back to the provider.
+   *
+   * Whatever responds, the failed flow's PKCE cookie is expired on it.
    */
-  onError?: (params: { error?: unknown; request: Request }) => Response | Promise<Response>;
+  onError?: (params: CallbackErrorParams) => Response | Promise<Response>;
   /**
    * Optional URL to redirect the user to when the callback fails. Accepts
    * absolute URLs (`https://example.com/sign-in`) or relative paths
@@ -51,8 +152,8 @@ export interface HandleCallbackOptions {
    * request origin.
    *
    * When set and `onError` is not, the SDK responds with a 302 Location
-   * redirect plus the verifier-delete cookies. When `onError` is also
-   * set, this option is ignored.
+   * redirect plus the verifier-delete cookies for every failure. When
+   * `onError` is also set, this option is ignored.
    *
    * The redirect URL is set at route-construction time by application
    * code, not derived from request input. Do not pass user-controlled
@@ -61,8 +162,8 @@ export interface HandleCallbackOptions {
    * `data:`).
    *
    * If the value is malformed and the URL constructor throws, the SDK
-   * logs a config warning and falls back to the path-dependent JSON
-   * error response (400 or 500) with delete-cookies.
+   * logs a config warning and falls back to the default handling
+   * described on {@link onError}.
    */
   errorRedirectUrl?: string;
 }

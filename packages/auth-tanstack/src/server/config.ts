@@ -96,9 +96,63 @@ export const PKCE_COOKIE_PREFIX = "hercules_pkce_";
  */
 export const DEFAULT_SESSION_COOKIE_MAX_AGE = 60 * 60 * 24 * 400;
 
+/**
+ * Budget for a PKCE cookie's name plus value. Browsers drop a cookie whose
+ * name and value exceed 4096 bytes; this leaves room for the attributes.
+ */
+export const MAX_PKCE_COOKIE_BYTES = 3800;
+
 /** Cookie name holding the PKCE verifier for the flow identified by `state`. */
 export function pkceCookieName(state: string): string {
   return PKCE_COOKIE_PREFIX + state;
+}
+
+/**
+ * Pending sign-in cookies to expire when a new sign-in starts, given the
+ * request's cookie names in the order the browser sent them. Browsers list
+ * cookies on the same path oldest first (RFC 6265 §5.4), so this keeps the
+ * newest {@link MAX_PENDING_SIGN_INS} − 1, which leaves room for the flow
+ * being started, and expires the older ones, which are the likeliest to be
+ * abandoned.
+ */
+export function staleSignInCookieNames(cookieNames: readonly string[]): string[] {
+  const pending = cookieNames.filter((name) => name.startsWith(PKCE_COOKIE_PREFIX));
+  return pending.slice(0, Math.max(0, pending.length - (MAX_PENDING_SIGN_INS - 1)));
+}
+
+/**
+ * Encode the cookie value for the flow stored under `name`, dropping
+ * `returnPathname` when it would push the cookie past what browsers keep. A
+ * dropped cookie fails the callback as an unknown sign-in, so landing on the
+ * default page instead is the lesser failure.
+ */
+export function encodePkceCookie(name: string, state: PkceState): string {
+  const value = encodePkceState(state);
+  if (name.length + value.length <= MAX_PKCE_COOKIE_BYTES || !state.returnPathname) {
+    return value;
+  }
+  console.warn(
+    `[auth-tanstack] returnPathname is too long to store with the sign-in ` +
+      `(${state.returnPathname.length} characters); the user will land on the default page instead.`,
+  );
+  return encodePkceState({ ...state, returnPathname: undefined });
+}
+
+/**
+ * A hint for a token request the provider rejected with `invalid_client` while
+ * no client secret is configured. That is how a confidential client fails when
+ * it is set up as a public (PKCE-only) one, and the provider's error does not
+ * name the missing variable. Undefined for any other failure.
+ */
+export function clientAuthHint(error: unknown): string | undefined {
+  if (readEnv(CLIENT_SECRET_ENV_VARS)) return undefined;
+  if (!(error instanceof Error) || (error as { error?: unknown }).error !== "invalid_client") {
+    return undefined;
+  }
+  return (
+    `[auth-tanstack] The provider rejected the client (invalid_client) and no client secret ` +
+    `is configured. If this client has a secret, set ${CLIENT_SECRET_ENV_VARS.join(" or ")}.`
+  );
 }
 
 /**
@@ -148,28 +202,25 @@ export function requireEnv(names: readonly [string, ...string[]]): string {
 }
 
 // Discovery is a network round-trip and the resolved metadata is static for the
-// lifetime of the process, so resolve the Configuration once and reuse it.
-let configPromise: Promise<client.Configuration> | undefined;
-export function getConfig(): Promise<client.Configuration> {
-  if (!configPromise) {
-    const issuerUrl = new URL(requireEnv(ISSUER_URL_ENV_VARS));
-    const clientId = requireEnv(CLIENT_ID_ENV_VARS);
-    const clientSecret = readEnv(CLIENT_SECRET_ENV_VARS);
+// lifetime of the process, so reuse the Configuration once one request resolves
+// it. Only the result is shared, never the pending discovery: on Cloudflare
+// Workers a promise whose I/O belongs to one request cannot be awaited by
+// another, so a first request cancelled mid-discovery would otherwise leave
+// every later sign-in on the isolate waiting on a promise that never settles.
+// Concurrent first requests each run their own discovery until one succeeds.
+let cachedConfig: client.Configuration | undefined;
+export async function getConfig(discover = client.discovery): Promise<client.Configuration> {
+  if (cachedConfig) return cachedConfig;
+  const issuerUrl = new URL(requireEnv(ISSUER_URL_ENV_VARS));
+  const clientId = requireEnv(CLIENT_ID_ENV_VARS);
+  const clientSecret = readEnv(CLIENT_SECRET_ENV_VARS);
 
-    // A public client authenticates with PKCE alone (no secret); a confidential
-    // client authenticates the token request with its secret.
-    const discovered = clientSecret
-      ? client.discovery(issuerUrl, clientId, clientSecret)
-      : client.discovery(issuerUrl, clientId, undefined, client.None());
-
-    configPromise = discovered.catch((error) => {
-      // Don't cache a failed discovery — let the next request retry instead of
-      // permanently poisoning every sign-in and callback.
-      configPromise = undefined;
-      throw error;
-    });
-  }
-  return configPromise;
+  // A public client authenticates with PKCE alone (no secret); a confidential
+  // client authenticates the token request with its secret.
+  cachedConfig = clientSecret
+    ? await discover(issuerUrl, clientId, clientSecret)
+    : await discover(issuerUrl, clientId, undefined, client.None());
+  return cachedConfig;
 }
 
 /**
@@ -179,6 +230,8 @@ export function getConfig(): Promise<client.Configuration> {
 export interface PkceState {
   verifier: string;
   returnPathname?: string;
+  /** The browser's logout generation when this sign-in began. */
+  logoutGeneration?: string;
   /**
    * The resolved `redirect_uri` sent in the authorization request. Sealed with
    * the flow so the callback can present the exact same value at the token
@@ -195,33 +248,43 @@ const pkceTextDecoder = new TextDecoder();
 
 /** Serialize a {@link PkceState} into a compact, cookie-safe string. */
 export function encodePkceState(state: PkceState): string {
-  const payload: { v: string; r?: string; u?: string } = { v: state.verifier };
+  const payload: { v: string; r?: string; u?: string; g?: string } = { v: state.verifier };
   if (state.returnPathname) payload.r = state.returnPathname;
   if (state.redirectUri) payload.u = state.redirectUri;
+  if (state.logoutGeneration !== undefined) payload.g = state.logoutGeneration;
   return toBase64Url(pkceTextEncoder.encode(JSON.stringify(payload)));
 }
 
 /**
- * Parse a PKCE cookie value. Falls back to treating the whole value as a bare
- * verifier so cookies written by older sign-ins (raw verifier strings) still
- * resolve.
+ * Parse a PKCE cookie value, or return `undefined` when it is not a readable
+ * envelope (truncated, tampered with, or otherwise corrupted). The callback
+ * treats an unreadable cookie like an expired one: without the verifier the
+ * token exchange cannot succeed, so it is not attempted.
+ *
+ * Every PKCE cookie has been written as an envelope since the per-flow cookies
+ * were introduced, and they live for {@link SIGN_IN_COOKIE_MAX_AGE} seconds, so
+ * no bare-verifier cookies remain to accept.
  */
-export function decodePkceState(raw: string): PkceState {
+export function decodePkceState(raw: string): PkceState | undefined {
   try {
     const decoded = JSON.parse(pkceTextDecoder.decode(fromBase64Url(raw))) as {
       v?: unknown;
       r?: unknown;
       u?: unknown;
-    };
-    if (decoded && typeof decoded.v === "string") {
+      g?: unknown;
+    } | null;
+    if (decoded && typeof decoded.v === "string" && decoded.v) {
+      if (decoded.g !== undefined && (typeof decoded.g !== "string" || !decoded.g))
+        return undefined;
       return {
         verifier: decoded.v,
         returnPathname: typeof decoded.r === "string" ? decoded.r : undefined,
         redirectUri: typeof decoded.u === "string" ? decoded.u : undefined,
+        logoutGeneration: decoded.g,
       };
     }
   } catch {
-    // Not an envelope — treat the raw value as a bare verifier (back-compat).
+    // Not base64url, not UTF-8 JSON: unreadable.
   }
-  return { verifier: raw };
+  return undefined;
 }

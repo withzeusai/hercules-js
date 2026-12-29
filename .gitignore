@@ -27,6 +27,8 @@ yarn-error.log*
 *.tsbuildinfo
 
 .turbo
+# Written by vite-tanstack's route tests, which run TanStack Router.
+.tanstack
 
 dist
 
