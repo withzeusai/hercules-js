@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -13,6 +13,14 @@ import {
 import { appRoot, lib } from "./testing";
 
 const none: ReadonlySet<string> = new Set();
+
+/** Writes each file under `dir`, creating its directories. */
+function writeFiles(dir: string, files: Record<string, string>): void {
+  for (const [name, contents] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    writeFileSync(path.join(dir, name), contents);
+  }
+}
 
 describe("packageNameOf", () => {
   it.each([
@@ -91,6 +99,99 @@ describe("dependenciesToPrebundle", () => {
       },
     );
     expect(dependenciesToPrebundle(root, none)).toEqual([]);
+  });
+
+  it("leaves out a package whose entry requires a file it does not ship", () => {
+    // The shape of tesseract.js-core 7: `./tesseract-core.asm` is in no published version.
+    const root = appRoot({ "tesseract.js-core": "*", "broken-conditions": "*" });
+    writeFiles(path.join(root, "node_modules/tesseract.js-core"), {
+      "package.json": JSON.stringify({ main: "index.js" }),
+      "index.js":
+        "// try { legacy }\nmodule.exports = typeof WebAssembly === 'object'\n  ? require('./tesseract-core')\n  : require('./tesseract-core.asm');",
+      "tesseract-core.js": "",
+    });
+    writeFiles(path.join(root, "node_modules/broken-conditions"), {
+      "package.json": JSON.stringify({
+        exports: { ".": { require: "./index.cjs", default: "./main.cjs" } },
+        // Vite ignores a `browser` string next to `exports`.
+        browser: "./browser.js",
+      }),
+      "index.cjs":
+        'const url = "https://example.com"; module.exports = require( "../lib/gone.js" );',
+      "main.cjs": 'const note = "try { it }"; module.exports = require("./gone");',
+      "browser.js": "",
+    });
+    expect(dependenciesToPrebundle(root, none)).toEqual([]);
+  });
+
+  it("keeps a package whose entry requires only files it ships", () => {
+    const root = appRoot({
+      "browser-entry": "*",
+      "browser-mapped": "*",
+      "cjs-lib": "*",
+      "esm-lib": "*",
+      "require-condition": "*",
+      "try-guarded": "*",
+    });
+    writeFiles(path.join(root, "node_modules/cjs-lib"), {
+      "package.json": JSON.stringify({ main: "lib/index" }),
+      "lib/index.js": [
+        'require("./util"); require("../data.json"); require("./dir"); require("bare");',
+        '// const old = require("./removed");',
+        '/* require("./removed") */',
+        'const template = `require("./${name}")`;',
+        'const example = `require("./gone")`;',
+        'module.exports = \'Example: require("./not-a-module")\'; require("./util.js");',
+        'const url = "http://example.com"; require("./util");',
+      ].join("\n"),
+      "lib/util.js": "",
+      "lib/dir/index.js": "",
+      "data.json": "{}",
+    });
+    // The `browser` field disables a file the browser never loads, so its absence is fine.
+    writeFiles(path.join(root, "node_modules/browser-mapped"), {
+      "package.json": JSON.stringify({
+        main: "index.js",
+        browser: {
+          "./server-only.js": false,
+          "./lib/node.js": "./lib/browser.js",
+          "./worker/index.js": false,
+        },
+      }),
+      "index.js": 'require("./server-only"); require("./lib/node.js"); require("./worker");',
+      "lib/browser.js": "",
+    });
+    // The optimizer loads `browser.js` or `index.mjs`, so a broken Node entry does not matter.
+    writeFiles(path.join(root, "node_modules/browser-entry"), {
+      "package.json": JSON.stringify({ main: "index.js", browser: "browser.js" }),
+      "index.js": 'require("./server-only");',
+      "browser.js": "",
+    });
+    writeFiles(path.join(root, "node_modules/require-condition"), {
+      "package.json": JSON.stringify({
+        exports: { ".": { import: "./index.mjs", require: "./index.cjs" } },
+      }),
+      "index.mjs": "",
+      "index.cjs": 'module.exports = require("../lib/gone.js");',
+    });
+    // Import-like text in a string, as in @babel/parser's error messages, is not an import.
+    writeFiles(path.join(root, "node_modules/esm-lib"), {
+      "package.json": JSON.stringify({ module: "index.mjs" }),
+      "index.mjs": "export const message = 'Only `import x from \"./module\"` is valid.';",
+    });
+    // Both optimizers let a require inside `try` fail.
+    writeFiles(path.join(root, "node_modules/try-guarded"), {
+      "package.json": JSON.stringify({ main: "index.js" }),
+      "index.js": 'try { module.exports = require("./optional"); } catch { module.exports = {}; }',
+    });
+    expect(dependenciesToPrebundle(root, none)).toEqual([
+      "browser-entry",
+      "browser-mapped",
+      "cjs-lib",
+      "esm-lib",
+      "require-condition",
+      "try-guarded",
+    ]);
   });
 
   it("leaves out the names the caller never bundles", () => {

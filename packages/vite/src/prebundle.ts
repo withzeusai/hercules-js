@@ -68,10 +68,11 @@ export function optimizerEntriesPlugin(): Plugin {
  * does not discover a package mid-session. The source crawl above only finds
  * packages the code already imports; this also covers one the agent just
  * installed and is about to use. Packages that cannot be bundled (CSS or
- * types only, native addons, or excluded by the app or another plugin) are
- * skipped, and so are the server packages `convex.json` lists under
- * `node.externalPackages`. The excluded ones include Vite and its plugins,
- * which `optimizerEntriesPlugin` excludes.
+ * types only, native addons, entries that require a file the package does
+ * not ship, or excluded by the app or another plugin) are skipped, and so
+ * are the server packages `convex.json` lists under `node.externalPackages`.
+ * The excluded ones include Vite and its plugins, which
+ * `optimizerEntriesPlugin` excludes.
  *
  * On the Hercules dev machine the dev server restarts when `package.json`,
  * `convex.json` or the lockfile changes and the bundled set differs, so the

@@ -144,9 +144,10 @@ function exportMapEntries(root: string, declared: Set<string> | undefined): stri
  * break server rendering until a restart.
  *
  * So every runtime dependency the app declares is bundled when the server
- * starts, minus packages that cannot be (CSS or types only, native addons, or
- * excluded by another plugin) and the server packages `convex.json` lists
- * under `node.externalPackages`. The Worker scans the whole source tree
+ * starts, minus packages that cannot be (CSS or types only, native addons,
+ * entries that require a file the package does not ship, or excluded by
+ * another plugin) and the server packages `convex.json` lists under
+ * `node.externalPackages`. The Worker scans the whole source tree
  * rather than only the server entries. Vite and its plugins are excluded in
  * both environments, so neither scans nor bundles them, and so are the native
  * addon files a dependency loads. When `package.json`, `convex.json` or the
