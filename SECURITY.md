@@ -35,6 +35,10 @@ This repository follows the practices described in
   dependency releases can be installed.
 - Workflow files are linted by [zizmor](https://github.com/woodruffw/zizmor) on
   every PR.
+- pnpm `trustPolicy: no-downgrade` checks for drops in publisher or provenance
+  evidence across registry releases, including on frozen installs. There are
+  no package exceptions. Review the package history and lockfile integrity
+  if this check fails.
 
 ### Outstanding follow-ups
 
