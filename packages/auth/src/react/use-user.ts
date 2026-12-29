@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
-import { useAuth } from "react-oidc-context";
+import { useAuth } from "./use-auth";
 
 /**
  * A hook that returns the current user if authenticated

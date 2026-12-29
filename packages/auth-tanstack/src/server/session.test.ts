@@ -4,6 +4,8 @@ import {
   clearSessionCookies,
   deserializeSessionCookies,
   isSessionExpired,
+  logoutCookieHeaders,
+  logoutGeneration,
   sealSession,
   serializeSessionCookies,
   sessionChunkName,
@@ -60,6 +62,41 @@ describe("sealSession / unsealSession", () => {
   it("returns null for a structurally invalid value", async () => {
     expect(await unsealSession("not-a-sealed-value")).toBeNull();
     expect(await unsealSession("v2.aa.bb")).toBeNull();
+  });
+});
+
+describe("cookie password", () => {
+  const original = "test-password-at-least-32-characters-long";
+
+  afterEach(() => {
+    process.env.HERCULES_AUTH_COOKIE_PASSWORD = original;
+  });
+
+  it("seals with the current password after it changes, and old sessions stop unsealing", async () => {
+    const before = await sealSession({ accessToken: "a" });
+
+    process.env.HERCULES_AUTH_COOKIE_PASSWORD = "rotated-password-at-least-32-characters";
+    expect(await unsealSession(before)).toBeNull();
+    const after = await sealSession({ accessToken: "a" });
+    expect(await unsealSession(after)).toEqual({ accessToken: "a" });
+
+    process.env.HERCULES_AUTH_COOKIE_PASSWORD = original;
+    expect(await unsealSession(before)).toEqual({ accessToken: "a" });
+    expect(await unsealSession(after)).toBeNull();
+  });
+
+  it("rejects a password shorter than 32 characters", async () => {
+    process.env.HERCULES_AUTH_COOKIE_PASSWORD = "too-short";
+    await expect(sealSession({ accessToken: "a" })).rejects.toThrow(
+      "HERCULES_AUTH_COOKIE_PASSWORD must be at least 32 characters",
+    );
+  });
+
+  it("rejects a missing password", async () => {
+    delete process.env.HERCULES_AUTH_COOKIE_PASSWORD;
+    await expect(sealSession({ accessToken: "a" })).rejects.toThrow(
+      "Missing required environment variable: HERCULES_AUTH_COOKIE_PASSWORD",
+    );
   });
 });
 
@@ -207,5 +244,43 @@ describe("session cookie domain", () => {
     expect(cleared.every((h) => h.startsWith(`${SESSION_COOKIE}.0=;`))).toBe(true);
     expect(cleared.every((h) => h.includes("Max-Age=0"))).toBe(true);
     expect(cleared.filter((h) => h.includes("Domain=.example.com"))).toHaveLength(1);
+  });
+});
+
+describe("logout generation", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("rotates a credential-free generation even with an empty cookie jar", () => {
+    vi.stubEnv("HERCULES_AUTH_COOKIE_NAME", "first_app");
+    const [marker] = logoutCookieHeaders([], { secure: true, sameSite: "None" });
+    expect(marker).toMatch(/^first_app_logout=[0-9a-f-]{36};/);
+    expect(marker).toContain("HttpOnly");
+    expect(marker).toContain("Secure");
+    expect(marker).toContain("SameSite=None");
+    expect(marker).not.toContain("Domain=");
+    const cookies = cookieRecord([marker!]);
+    const generation = logoutGeneration(cookies);
+    expect(logoutGeneration(cookieRecord(logoutCookieHeaders(Object.keys(cookies), {})))).not.toBe(
+      generation,
+    );
+    vi.stubEnv("HERCULES_AUTH_COOKIE_NAME", "second_app");
+    expect(logoutGeneration(cookies)).toBeUndefined();
+  });
+
+  it.each(["", "x".repeat(256)])("allows fresh sign-ins with a damaged marker", (value) => {
+    expect(logoutGeneration({ hercules_session_logout: value })).toBe("invalid");
+  });
+
+  it("removes a host-only shadow when setting the shared-domain logout generation", () => {
+    const headers = logoutCookieHeaders(["hercules_session_logout"], {
+      secure: true,
+      sameSite: "None",
+      domain: ".example.com",
+    });
+    expect(headers).toHaveLength(2);
+    expect(headers[0]).toContain("Max-Age=0");
+    expect(headers[0]).not.toContain("Domain=");
+    expect(headers[1]).toMatch(/^hercules_session_logout=[0-9a-f-]{36};/);
+    expect(headers[1]).toContain("Domain=.example.com");
   });
 });

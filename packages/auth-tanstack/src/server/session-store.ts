@@ -1,9 +1,17 @@
-import { deleteCookie, getCookies, getRequest, setCookie } from "@tanstack/react-start/server";
+import {
+  appendResponseHeader,
+  deleteCookie,
+  getCookies,
+  getRequest,
+  setCookie,
+} from "@tanstack/react-start/server";
 import { sessionCookieDomain, sessionCookieMaxAge } from "./config";
 import { cookieSecurity, toCookieSameSite } from "./request-url";
 import {
   type SessionData,
   chunkValue,
+  logoutCookieHeaders,
+  logoutGeneration,
   deserializeSessionCookies,
   sealSession,
   sessionChunkName,
@@ -17,9 +25,11 @@ import {
  * a TanStack request context.
  */
 export async function readSession(): Promise<SessionData | null> {
-  const sealed = deserializeSessionCookies(getCookies());
+  const cookies = getCookies();
+  const sealed = deserializeSessionCookies(cookies);
   if (!sealed) return null;
-  return unsealSession(sealed);
+  const session = await unsealSession(sealed);
+  return session && session.logoutGeneration === logoutGeneration(cookies) ? session : null;
 }
 
 /**
@@ -49,10 +59,16 @@ export async function writeSession(session: SessionData): Promise<void> {
     ...(domain ? { domain } : {}),
   };
 
-  chunks.forEach((chunk, index) => setCookie(sessionChunkName(index), chunk, options));
+  chunks.forEach((chunk, index) =>
+    setCookie(sessionChunkName(index, session.logoutGeneration), chunk, options),
+  );
 
   const existingNames = Object.keys(getCookies());
-  for (const name of staleSessionCookieNames(existingNames, chunks.length)) {
+  for (const name of staleSessionCookieNames(
+    existingNames,
+    chunks.length,
+    session.logoutGeneration,
+  )) {
     expireCookie(name, { secure, sameSite: sameSiteOption, domain });
   }
 
@@ -63,7 +79,7 @@ export async function writeSession(session: SessionData): Promise<void> {
   // Set-Cookie dedup (name+domain+path), so both headers survive.
   if (domain) {
     for (let index = 0; index < chunks.length; index++) {
-      const name = sessionChunkName(index);
+      const name = sessionChunkName(index, session.logoutGeneration);
       if (existingNames.includes(name)) {
         deleteCookie(name, { path: "/", secure, sameSite: sameSiteOption });
       }
@@ -71,14 +87,13 @@ export async function writeSession(session: SessionData): Promise<void> {
   }
 }
 
-/** Expire every session cookie on the outgoing response. */
+/** Expire the browser's session and its pending sign-ins on this response. */
 export function clearSession(): void {
-  const { secure, sameSite } = cookieSecurity(getRequest());
-  const sameSiteOption = toCookieSameSite(sameSite);
-  const domain = sessionCookieDomain();
-  for (const name of staleSessionCookieNames(Object.keys(getCookies()), 0)) {
-    expireCookie(name, { secure, sameSite: sameSiteOption, domain });
-  }
+  const headers = logoutCookieHeaders(Object.keys(getCookies()), {
+    ...cookieSecurity(getRequest()),
+    domain: sessionCookieDomain(),
+  });
+  for (const header of headers) appendResponseHeader("Set-Cookie", header);
 }
 
 /**

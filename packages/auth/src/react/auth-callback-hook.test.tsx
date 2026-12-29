@@ -137,6 +137,149 @@ describe("useAuthCallback", () => {
       }
     });
 
+    it("keeps waiting when the backend confirms the saved tokens after 30 seconds", async () => {
+      vi.useFakeTimers();
+
+      try {
+        const onSync = vi.fn().mockResolvedValue(undefined);
+        setAuthState({ isLoading: false, isAuthenticated: true });
+
+        const { result, rerender } = renderHook(
+          ({ backendAuth }: { backendAuth: boolean }) =>
+            useAuthCallback({ isBackendAuthenticated: backendAuth, onSync, timeoutMs: 5000 }),
+          { initialProps: { backendAuth: false } },
+        );
+
+        act(() => {
+          vi.advanceTimersByTime(30_000);
+        });
+
+        expect(result.current.status).toBe("waiting-backend");
+
+        rerender({ backendAuth: true });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+
+        expect(result.current.status).toBe("success");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("still times out when the backend never confirms the saved tokens", () => {
+      vi.useFakeTimers();
+
+      try {
+        setAuthState({ isLoading: false, isAuthenticated: true });
+
+        const { result } = renderHook(() =>
+          useAuthCallback({ isBackendAuthenticated: false, timeoutMs: 5000 }),
+        );
+
+        act(() => {
+          vi.advanceTimersByTime(59_999);
+        });
+
+        expect(result.current.status).toBe("waiting-backend");
+
+        act(() => {
+          vi.advanceTimersByTime(1);
+        });
+
+        expect(result.current.status).toBe("error");
+        expect(result.current.error).toBe("Authentication timed out. Please try again.");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(["OIDC", "backend"])(
+      "finishes when %s authenticates after its timeout",
+      async (stage) => {
+        vi.useFakeTimers();
+        try {
+          const onSuccess = vi.fn();
+          const onSync = vi.fn().mockResolvedValue(undefined);
+          if (stage === "backend") setAuthState({ isLoading: false, isAuthenticated: true });
+          const { result, rerender } = renderHook(
+            ({ ready }) => useAuthCallback({ isBackendAuthenticated: ready, onSync, onSuccess }),
+            { initialProps: { ready: stage === "OIDC" } },
+          );
+          act(() => vi.advanceTimersByTime(stage === "OIDC" ? 20_001 : 60_001));
+          expect(result.current.isError).toBe(true);
+
+          setAuthState({ isLoading: false, isAuthenticated: true });
+          rerender({ ready: true });
+          await act(async () => {});
+          expect(result.current.status).toBe("success");
+          expect(result.current.error).toBeNull();
+          expect(onSync).toHaveBeenCalledOnce();
+          expect(onSuccess).toHaveBeenCalledOnce();
+          expect(mockSigninRedirect).not.toHaveBeenCalled();
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it("keeps a rejected callback terminal even if auth state changes later", () => {
+      const onSync = vi.fn();
+      setAuthState({ error: new Error("Access denied") });
+      const { result, rerender } = renderHook(() => useAuthCallback({ onSync }));
+      setAuthState({ isLoading: false, isAuthenticated: true, error: undefined });
+      rerender();
+      expect(result.current.error).toBe("Access denied");
+      expect(onSync).not.toHaveBeenCalled();
+    });
+
+    it("does not show a timeout while a sync takes 30 seconds", async () => {
+      vi.useFakeTimers();
+
+      try {
+        const onSync = vi.fn(() => new Promise<void>((resolve) => setTimeout(resolve, 30_000)));
+        setAuthState({ isLoading: false, isAuthenticated: true });
+
+        const { result } = renderHook(() =>
+          useAuthCallback({ isBackendAuthenticated: true, onSync, timeoutMs: 5000 }),
+        );
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(29_999);
+        });
+
+        expect(result.current.status).toBe("syncing");
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1);
+        });
+
+        expect(result.current.status).toBe("success");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("accepts a late sync result and clears the previous timeout", async () => {
+      vi.useFakeTimers();
+      try {
+        setAuthState({ isLoading: false, isAuthenticated: true });
+        const sync = Promise.withResolvers<void>();
+        const onSuccess = vi.fn();
+        const { result } = renderHook(() =>
+          useAuthCallback({ onSync: () => sync.promise, onSuccess }),
+        );
+        act(() => vi.advanceTimersByTime(60_001));
+        expect(result.current.isError).toBe(true);
+        await act(async () => sync.resolve());
+        expect(result.current.status).toBe("success");
+        expect(result.current.error).toBeNull();
+        expect(onSuccess).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("does not timeout after reaching success", async () => {
       vi.useFakeTimers();
 
@@ -183,6 +326,88 @@ describe("useAuthCallback", () => {
     });
   });
 
+  describe("missing OIDC state", () => {
+    const missingStateError = () =>
+      Object.assign(new Error("No matching state found in storage"), {
+        source: "signinCallback",
+      });
+
+    beforeEach(() => {
+      window.sessionStorage.clear();
+      window.history.replaceState({}, "", "/auth/callback?code=orphan&state=dead");
+    });
+
+    it("strips the orphaned code and restarts sign-in once", () => {
+      setAuthState({ isLoading: false, error: missingStateError() });
+
+      const { result } = renderHook(() => useAuthCallback());
+
+      expect(mockSigninRedirect).toHaveBeenCalledOnce();
+      expect(window.location.search).toBe("");
+      expect(window.sessionStorage.getItem("hercules-auth:missing-state-retry")).toBe("1");
+      expect(result.current.status).toBe("processing-oauth");
+    });
+
+    it("shows the error when the restarted sign-in also misses state", () => {
+      window.sessionStorage.setItem("hercules-auth:missing-state-retry", "1");
+      setAuthState({ isLoading: false, error: missingStateError() });
+
+      const { result } = renderHook(() => useAuthCallback());
+
+      expect(mockSigninRedirect).not.toHaveBeenCalled();
+      expect(result.current.status).toBe("error");
+      expect(result.current.error).toBe("No matching state found in storage");
+    });
+
+    it("re-arms the restart once a sign-in completes", () => {
+      window.sessionStorage.setItem("hercules-auth:missing-state-retry", "1");
+      setAuthState({ isLoading: false, isAuthenticated: true });
+
+      const { result } = renderHook(() => useAuthCallback({ isBackendAuthenticated: false }));
+
+      expect(result.current.status).toBe("waiting-backend");
+      expect(window.sessionStorage.getItem("hercules-auth:missing-state-retry")).toBeNull();
+    });
+
+    it("shows the error when the restarted sign-in fails to start", () => {
+      setAuthState({ isLoading: false, error: missingStateError() });
+
+      const { result, rerender } = renderHook(() => useAuthCallback());
+
+      setAuthState({
+        error: Object.assign(new Error("Network down"), { source: "signinRedirect" }),
+      });
+      rerender();
+
+      expect(mockSigninRedirect).toHaveBeenCalledOnce();
+      expect(result.current.status).toBe("error");
+      expect(result.current.error).toBe("Network down");
+    });
+
+    it("does not restart sign-in without an authorization code", () => {
+      window.history.replaceState({}, "", "/auth/callback?error=access_denied&state=dead");
+      setAuthState({ isLoading: false, error: missingStateError() });
+
+      const { result } = renderHook(() => useAuthCallback());
+
+      expect(mockSigninRedirect).not.toHaveBeenCalled();
+      expect(result.current.status).toBe("error");
+    });
+
+    it("does not restart sign-in for other callback errors", () => {
+      setAuthState({
+        isLoading: false,
+        error: Object.assign(new Error("invalid_grant"), { source: "signinCallback" }),
+      });
+
+      const { result } = renderHook(() => useAuthCallback());
+
+      expect(mockSigninRedirect).not.toHaveBeenCalled();
+      expect(result.current.status).toBe("error");
+      expect(window.location.search).toBe("?code=orphan&state=dead");
+    });
+  });
+
   describe("no auth params", () => {
     it("calls onNoAuthParams when no auth params and not authenticated", () => {
       mockHasAuthParams = false;
@@ -214,6 +439,34 @@ describe("useAuthCallback", () => {
       });
 
       expect(result.current.error).toBe("Sync boom");
+    });
+
+    it("shows the message from a ConvexError thrown by onSync", async () => {
+      const { ConvexError } = await import("convex/values");
+      const onSync = vi.fn().mockRejectedValue(new ConvexError({ message: "Account disabled" }));
+      setAuthState({ isLoading: false, isAuthenticated: true });
+
+      const { result } = renderHook(() =>
+        useAuthCallback({ isBackendAuthenticated: true, onSync }),
+      );
+
+      await waitFor(() => {
+        expect(result.current.error).toBe("Account disabled");
+      });
+    });
+
+    it("falls back to the error message when ConvexError data has no string message", async () => {
+      const { ConvexError } = await import("convex/values");
+      const onSync = vi.fn().mockRejectedValue(new ConvexError({ message: 42 }));
+      setAuthState({ isLoading: false, isAuthenticated: true });
+
+      const { result } = renderHook(() =>
+        useAuthCallback({ isBackendAuthenticated: true, onSync }),
+      );
+
+      await waitFor(() => {
+        expect(result.current.error).toBe("ConvexError");
+      });
     });
   });
 
@@ -258,6 +511,33 @@ describe("useAuthCallback", () => {
       });
 
       expect(mockSigninRedirect).toHaveBeenCalledOnce();
+    });
+
+    it("ignores a late sync from the previous sign-in after a manual retry", async () => {
+      vi.useFakeTimers();
+      try {
+        const sync = Promise.withResolvers<void>();
+        const onSuccess = vi.fn();
+        setAuthState({ isLoading: false, isAuthenticated: true });
+        const { result } = renderHook(() =>
+          useAuthCallback({ onSync: () => sync.promise, onSuccess }),
+        );
+        act(() => vi.advanceTimersByTime(60_001));
+        expect(result.current.isError).toBe(true);
+        await act(() => result.current.retry());
+        await act(async () => sync.resolve());
+        expect(result.current.status).toBe("processing-oauth");
+        expect(result.current.error).toBeNull();
+        expect(onSuccess).not.toHaveBeenCalled();
+
+        act(() => vi.advanceTimersByTime(20_001));
+        expect(result.current.isError).toBe(true);
+        mockSigninRedirect.mockRejectedValueOnce(new Error("Network unavailable"));
+        await act(() => result.current.retry());
+        expect(result.current.error).toBe("Network unavailable");
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

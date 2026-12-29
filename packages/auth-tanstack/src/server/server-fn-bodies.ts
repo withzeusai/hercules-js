@@ -7,14 +7,13 @@ import type { NoUserInfo, UserInfo } from "../types";
 import type { GetAuthURLOptions, RecentAuthResult, SignInUrlOptions } from "./auth";
 import { collectClaims, userInfoFromSession } from "./claims";
 import {
-  MAX_PENDING_SIGN_INS,
-  PKCE_COOKIE_PREFIX,
   SIGN_IN_COOKIE_MAX_AGE,
   defaultScope,
-  encodePkceState,
+  encodePkceCookie,
   getConfig,
   pkceCookieName,
   sessionCookieDomain,
+  staleSignInCookieNames,
 } from "./config";
 import { resolveLogoutLocation } from "./refresh";
 import {
@@ -23,7 +22,7 @@ import {
   resolveRedirectUri,
   toCookieSameSite,
 } from "./request-url";
-import { clearSessionCookies, isSessionExpired } from "./session";
+import { isSessionExpired, logoutCookieHeaders, logoutGeneration } from "./session";
 import { getResolvedSession } from "./session-context";
 import { readSession } from "./session-store";
 
@@ -33,11 +32,19 @@ import { readSession } from "./session-store";
 // root barrel — the client bundle must never pull this graph in.
 
 /**
+ * OIDC `prompt` sent when the caller passes none. The provider keeps its own
+ * single-sign-on session, so without it a sign-in silently reuses whichever
+ * account last signed in there, even in another app. `login` makes the user
+ * sign in explicitly every time.
+ */
+const DEFAULT_PROMPT = "login";
+
+/**
  * Map {@link GetAuthURLOptions} onto OIDC authorization-request parameters.
  * Pure so the option→parameter mapping can be unit-tested directly.
  */
 export function authorizationParameters(
-  options: Pick<GetAuthURLOptions, "screenHint" | "scope" | "maxAge" | "loginHint">,
+  options: Pick<GetAuthURLOptions, "screenHint" | "scope" | "maxAge" | "loginHint" | "prompt">,
   flow: { redirectUri: string; state: string; codeChallenge: string },
 ): Record<string, string> {
   const parameters: Record<string, string> = {
@@ -47,6 +54,9 @@ export function authorizationParameters(
     code_challenge: flow.codeChallenge,
     code_challenge_method: "S256",
   };
+  // An explicit empty string opts out of `prompt` entirely.
+  const prompt = options.prompt ?? DEFAULT_PROMPT;
+  if (prompt) parameters.prompt = prompt;
   if (options.screenHint) parameters.screen_hint = options.screenHint;
   // `max_age=0` is meaningful (always force reauthentication), so gate on type.
   if (typeof options.maxAge === "number" && options.maxAge >= 0) {
@@ -88,12 +98,15 @@ async function generateAuthorizationUrl(options: GetAuthURLOptions = {}): Promis
   // so fall back to Lax over plain HTTP (local dev); overridable via
   // herculesAuthMiddleware({ cookieSameSite }).
   const { secure, sameSite } = cookieSecurity(request);
+  const cookieName = pkceCookieName(state);
+  const cookies = getCookies();
   setCookie(
-    pkceCookieName(state),
-    encodePkceState({
+    cookieName,
+    encodePkceCookie(cookieName, {
       verifier: codeVerifier,
       returnPathname: options.returnPathname,
       redirectUri,
+      logoutGeneration: logoutGeneration(cookies),
     }),
     {
       httpOnly: true,
@@ -105,12 +118,11 @@ async function generateAuthorizationUrl(options: GetAuthURLOptions = {}): Promis
   );
 
   // Bound the number of pending verifier cookies. `getCookies()` reflects the
-  // incoming request (the cookie just set is not included), so keep the newest
-  // MAX-1 of the prior flows plus this fresh one. Clear with the same
-  // SameSite/Secure the cookies were set with so the deletion is honored in the
-  // cross-site server-function context.
-  const pending = Object.keys(getCookies()).filter((name) => name.startsWith(PKCE_COOKIE_PREFIX));
-  for (const name of pending.slice(MAX_PENDING_SIGN_INS - 1)) {
+  // incoming request in the browser's order (the cookie just set is not
+  // included), so this expires the oldest and keeps the most recent flows.
+  // Clear with the same SameSite/Secure the cookies were set with so the
+  // deletion is honored in the cross-site server-function context.
+  for (const name of staleSignInCookieNames(Object.keys(cookies))) {
     deleteCookie(name, { path: "/", secure, sameSite: toCookieSameSite(sameSite) });
   }
 
@@ -152,7 +164,7 @@ export async function signOutBody(returnTo?: string): Promise<never> {
   // cookies are removed even when sign-out runs in a cross-site context or the
   // session cookie is domain-scoped (deletion matches on name/path/domain).
   const { secure, sameSite } = cookieSecurity(request);
-  const clearHeaders = clearSessionCookies(Object.keys(getCookies()), {
+  const clearHeaders = logoutCookieHeaders(Object.keys(getCookies()), {
     secure,
     sameSite,
     domain: sessionCookieDomain(),

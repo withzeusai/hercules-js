@@ -7,6 +7,7 @@
 export { HerculesAuthProvider, useAuth } from "./HerculesAuthProvider";
 export { useAccessToken } from "./useAccessToken";
 export { useIdToken } from "./useIdToken";
+export { useBackendAuth, type BackendAuth } from "./useBackendAuth";
 export { useTokenClaims } from "./useTokenClaims";
 export { useRecentAuth } from "./useRecentAuth";
 

@@ -8,23 +8,10 @@ configure({ reactStrictMode: true });
 
 const mockSignoutRedirect = vi.fn();
 const mockSigninRedirect = vi.fn();
-const mockRemoveUser = vi.fn();
-const mockGetEndSessionEndpoint = vi.fn();
-
-const mockUserManager = {
-  metadataService: {
-    getEndSessionEndpoint: mockGetEndSessionEndpoint,
-  },
-};
-
 let mockAuthState: Record<string, unknown> = {};
 
 vi.mock("react-oidc-context", () => ({
   useAuth: () => mockAuthState,
-}));
-
-vi.mock("./HerculesAuthProvider", () => ({
-  useHerculesAuthProvider: () => ({ userManager: mockUserManager }),
 }));
 
 // ---- Helpers ----
@@ -35,7 +22,6 @@ function setAuthState(overrides: Record<string, unknown>) {
     isAuthenticated: true,
     signoutRedirect: mockSignoutRedirect,
     signinRedirect: mockSigninRedirect,
-    removeUser: mockRemoveUser,
     ...overrides,
   };
 }
@@ -46,8 +32,6 @@ beforeEach(() => {
   setAuthState({});
   mockSignoutRedirect.mockReset();
   mockSigninRedirect.mockReset();
-  mockRemoveUser.mockReset();
-  mockGetEndSessionEndpoint.mockReset();
 });
 
 describe("useAuth", () => {
@@ -69,48 +53,16 @@ describe("useAuth", () => {
     expect(result.current.isLoading).toBe(true);
   });
 
-  describe("signout", () => {
-    it("calls signoutRedirect when end session endpoint exists", async () => {
-      mockGetEndSessionEndpoint.mockResolvedValue("https://auth.example.com/logout");
-      mockSignoutRedirect.mockResolvedValue(undefined);
+  it("runs signout through the active OIDC navigator", async () => {
+    const { result } = renderHook(() => useAuth());
+    await act(() => result.current.signout());
+    expect(mockSignoutRedirect).toHaveBeenCalledOnce();
+  });
 
-      const { result } = renderHook(() => useAuth());
-
-      await act(async () => {
-        await result.current.signout();
-      });
-
-      expect(mockGetEndSessionEndpoint).toHaveBeenCalled();
-      expect(mockSignoutRedirect).toHaveBeenCalledOnce();
-      expect(mockRemoveUser).not.toHaveBeenCalled();
-    });
-
-    it("calls removeUser when end session endpoint is null", async () => {
-      mockGetEndSessionEndpoint.mockResolvedValue(null);
-
-      const { result } = renderHook(() => useAuth());
-
-      await act(async () => {
-        await result.current.signout();
-      });
-
-      expect(mockGetEndSessionEndpoint).toHaveBeenCalled();
-      expect(mockSignoutRedirect).not.toHaveBeenCalled();
-      expect(mockRemoveUser).toHaveBeenCalledOnce();
-    });
-
-    it("calls removeUser when end session endpoint is undefined", async () => {
-      mockGetEndSessionEndpoint.mockResolvedValue(undefined);
-
-      const { result } = renderHook(() => useAuth());
-
-      await act(async () => {
-        await result.current.signout();
-      });
-
-      expect(mockSignoutRedirect).not.toHaveBeenCalled();
-      expect(mockRemoveUser).toHaveBeenCalledOnce();
-    });
+  it("rejects when the OIDC navigator reports incomplete signout", async () => {
+    mockSignoutRedirect.mockResolvedValue(null);
+    const { result } = renderHook(() => useAuth());
+    await expect(result.current.signout()).rejects.toThrow("Sign-out could not finish");
   });
 
   describe("signin", () => {
