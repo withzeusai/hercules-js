@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import {
+  ErrorResponse,
   InMemoryWebStorage,
   User,
   UserManager,
@@ -446,6 +447,219 @@ describe("HerculesUserManager signoutRedirect", () => {
 
     expect(await manager.getUser()).toBeNull();
     expect(navigate).not.toHaveBeenCalled();
+  });
+});
+
+describe("HerculesUserManager refresh", () => {
+  const TOKEN_ENDPOINT = `${AUTHORITY}/token`;
+  const sentTokens: string[] = [];
+  const rotated = () =>
+    Response.json({ access_token: "rotated", token_type: "Bearer", refresh_token: "rotated" });
+
+  // Each answer handles one token request, in order; the last repeats.
+  function stubTokenEndpoint(...answers: Array<(init?: RequestInit) => Promise<Response>>) {
+    stubProviderFetch(async (_input, init) => {
+      sentTokens.push(new URLSearchParams(String(init?.body)).get("refresh_token")!);
+      return answers[Math.min(sentTokens.length, answers.length) - 1]!(init);
+    });
+  }
+
+  async function signedIn() {
+    const { manager, events } = fixture({
+      metadata: { issuer: AUTHORITY, token_endpoint: TOKEN_ENDPOINT },
+      silentRequestTimeoutInSeconds: 10,
+    });
+    await manager.storeUser(user());
+    return { manager, events };
+  }
+
+  const lost = () => Promise.reject(new TypeError("Failed to fetch"));
+
+  beforeEach(() => {
+    sentTokens.length = 0;
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["a dropped connection", lost],
+    [
+      "a gateway's HTML error page",
+      async () => new Response("<html>", { status: 502, headers: { "Content-Type": "text/html" } }),
+    ],
+    ["a 5xx", async () => new Response(null, { status: 503, statusText: "Service Unavailable" })],
+    [
+      "an OAuth server_error",
+      async () => Response.json({ error: "server_error" }, { status: 500 }),
+    ],
+  ])("retries %s with the same token and keeps the rotated one", async (_label, failure) => {
+    stubTokenEndpoint(failure, async () => rotated());
+    const { manager } = await signedIn();
+
+    const refreshing = manager.signinSilent();
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(sentTokens).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect((await refreshing)?.refresh_token).toBe("rotated");
+    expect(sentTokens).toEqual(["opaque-refresh-token", "opaque-refresh-token"]);
+    expect((await manager.getUser())?.refresh_token).toBe("rotated");
+  });
+
+  it("abandons a stalled request at the timeout and retries with a longer one", async () => {
+    const stalled = (init?: RequestInit) =>
+      new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () =>
+          reject(new DOMException("Aborted", "AbortError")),
+        );
+      });
+    stubTokenEndpoint(stalled, stalled, async () => rotated());
+    const { manager } = await signedIn();
+
+    const refreshing = manager.signinSilent();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sentTokens).toHaveLength(1);
+    // The retry waits 10 s, then allows twice as long.
+    await vi.advanceTimersByTimeAsync(10_000 + 19_999);
+    expect(sentTokens).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1 + 20_000);
+
+    expect((await refreshing)?.refresh_token).toBe("rotated");
+    expect(sentTokens).toHaveLength(3);
+  });
+
+  it("retries as soon as the browser is back online", async () => {
+    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    stubTokenEndpoint(lost, async () => rotated());
+    const { manager } = await signedIn();
+
+    const refreshing = manager.signinSilent();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sentTokens).toHaveLength(1);
+
+    onLine.mockReturnValue(true);
+    window.dispatchEvent(new Event("online"));
+
+    expect((await refreshing)?.refresh_token).toBe("rotated");
+    expect(sentTokens).toHaveLength(2);
+  });
+
+  it("retries as soon as the tab becomes visible", async () => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    stubTokenEndpoint(lost, async () => rotated());
+    const { manager } = await signedIn();
+
+    const refreshing = manager.signinSilent();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sentTokens).toHaveLength(1);
+
+    document.dispatchEvent(new Event("visibilitychange"));
+
+    expect((await refreshing)?.refresh_token).toBe("rotated");
+    expect(sentTokens).toHaveLength(2);
+  });
+
+  it("sends a token once when a second caller asks while it is refreshing", async () => {
+    let respond!: (response: Response) => void;
+    stubTokenEndpoint(() => new Promise<Response>((resolve) => (respond = resolve)));
+    const { manager } = await signedIn();
+
+    const first = manager.signinSilent();
+    await vi.advanceTimersByTimeAsync(0);
+    const second = manager.signinSilent();
+    await vi.advanceTimersByTimeAsync(0);
+    respond(rotated());
+
+    expect(await second).toBe(await first);
+    expect(sentTokens).toHaveLength(1);
+  });
+
+  it("stops retrying before the provider's reuse window closes", async () => {
+    stubTokenEndpoint(lost);
+    const { manager } = await signedIn();
+
+    const refreshing = expect(manager.signinSilent()).rejects.toThrow("Failed to fetch");
+    await vi.advanceTimersByTimeAsync(240_000);
+    await refreshing;
+    const sent = sentTokens.length;
+    await vi.advanceTimersByTimeAsync(300_000);
+
+    expect(sentTokens).toHaveLength(sent);
+    expect((await manager.getUser())?.refresh_token).toBe("opaque-refresh-token");
+  });
+
+  it("does not retry after waking from a sleep that outlasted the window", async () => {
+    stubTokenEndpoint(lost, async () => rotated());
+    const { manager } = await signedIn();
+
+    const refreshing = expect(manager.signinSilent()).rejects.toThrow("Failed to fetch");
+    await vi.advanceTimersByTimeAsync(0);
+    vi.setSystemTime(Date.now() + 301_000);
+    document.dispatchEvent(new Event("visibilitychange"));
+
+    await refreshing;
+    expect(sentTokens).toHaveLength(1);
+  });
+
+  it("does not retry once another sign-in replaced the session", async () => {
+    stubTokenEndpoint(lost, async () => rotated());
+    const { manager } = await signedIn();
+
+    const refreshing = expect(manager.signinSilent()).rejects.toThrow("session changed");
+    await vi.advanceTimersByTimeAsync(0);
+    await manager.storeUser(new User({ ...user(), refresh_token: "other-sign-in" }));
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    await refreshing;
+    expect(sentTokens).toHaveLength(1);
+  });
+
+  it.each([
+    ["a 4xx", async () => new Response(null, { status: 400, statusText: "Bad Request" })],
+    ["an OAuth error", async () => Response.json({ error: "invalid_request" }, { status: 400 })],
+  ])("does not retry %s and keeps the session", async (_label, answer) => {
+    stubTokenEndpoint(answer);
+    const { manager } = await signedIn();
+
+    await expect(manager.signinSilent()).rejects.toThrow();
+
+    expect(sentTokens).toHaveLength(1);
+    expect(await manager.getUser()).not.toBeNull();
+  });
+
+  it("forgets a refused token so the browser stops sending it", async () => {
+    stubTokenEndpoint(async () =>
+      Response.json(
+        { error: "invalid_grant", error_description: "session not found" },
+        { status: 400 },
+      ),
+    );
+    const { manager, events } = await signedIn();
+
+    const refused = expect(manager.signinSilent()).rejects.toBeInstanceOf(ErrorResponse);
+    await vi.advanceTimersByTimeAsync(2000);
+    await refused;
+
+    expect(await manager.getUser()).toBeNull();
+    expect(events).toEqual(["unloaded"]);
+    expect(sentTokens).toHaveLength(1);
+  });
+
+  it("keeps the session another tab rotates while this tab's copy is refused", async () => {
+    const { manager } = await signedIn();
+    stubTokenEndpoint(async () => Response.json({ error: "invalid_grant" }, { status: 400 }));
+
+    const refused = expect(manager.signinSilent()).rejects.toBeInstanceOf(ErrorResponse);
+    await vi.advanceTimersByTimeAsync(0);
+    // The other tab won the race and stores its rotated token a moment later.
+    await manager.storeUser(new User({ ...user(), refresh_token: "rotated-by-other-tab" }));
+    await vi.advanceTimersByTimeAsync(2000);
+    await refused;
+
+    expect((await manager.getUser())?.refresh_token).toBe("rotated-by-other-tab");
   });
 });
 
