@@ -103,7 +103,7 @@ describe("ConvexProviderWithHerculesAuth with the real react-oidc-context provid
     vi.useFakeTimers();
 
     const token = auth.fetchAccessToken({ forceRefreshToken: true });
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(10_000);
 
     expect(await token).toBe(freshIdToken);
     expect(fetchMock).toHaveBeenCalledTimes(2);

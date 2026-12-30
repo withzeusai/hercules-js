@@ -500,7 +500,9 @@ describe("HerculesUserManager refresh", () => {
     const { manager } = await signedIn();
 
     const refreshing = manager.signinSilent();
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(sentTokens).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
 
     expect((await refreshing)?.refresh_token).toBe("rotated");
     expect(sentTokens).toEqual(["opaque-refresh-token", "opaque-refresh-token"]);
@@ -520,10 +522,10 @@ describe("HerculesUserManager refresh", () => {
     const refreshing = manager.signinSilent();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(sentTokens).toHaveLength(1);
-    // The retry waits 1 s, then allows twice as long.
-    await vi.advanceTimersByTimeAsync(1000 + 19_999);
+    // The retry waits 10 s, then allows twice as long.
+    await vi.advanceTimersByTimeAsync(10_000 + 19_999);
     expect(sentTokens).toHaveLength(2);
-    await vi.advanceTimersByTimeAsync(1 + 2000);
+    await vi.advanceTimersByTimeAsync(1 + 20_000);
 
     expect((await refreshing)?.refresh_token).toBe("rotated");
     expect(sentTokens).toHaveLength(3);
@@ -609,7 +611,7 @@ describe("HerculesUserManager refresh", () => {
     const refreshing = expect(manager.signinSilent()).rejects.toThrow("session changed");
     await vi.advanceTimersByTimeAsync(0);
     await manager.storeUser(new User({ ...user(), refresh_token: "other-sign-in" }));
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(10_000);
 
     await refreshing;
     expect(sentTokens).toHaveLength(1);
@@ -637,23 +639,27 @@ describe("HerculesUserManager refresh", () => {
     );
     const { manager, events } = await signedIn();
 
-    await expect(manager.signinSilent()).rejects.toBeInstanceOf(ErrorResponse);
+    const refused = expect(manager.signinSilent()).rejects.toBeInstanceOf(ErrorResponse);
+    await vi.advanceTimersByTimeAsync(2000);
+    await refused;
 
     expect(await manager.getUser()).toBeNull();
     expect(events).toEqual(["unloaded"]);
     expect(sentTokens).toHaveLength(1);
   });
 
-  it("keeps a newer session when the token it replaced is refused", async () => {
+  it("keeps the session another tab rotates while this tab's copy is refused", async () => {
     const { manager } = await signedIn();
-    stubTokenEndpoint(async () => {
-      await manager.storeUser(new User({ ...user(), refresh_token: "other-sign-in" }));
-      return Response.json({ error: "invalid_grant" }, { status: 400 });
-    });
+    stubTokenEndpoint(async () => Response.json({ error: "invalid_grant" }, { status: 400 }));
 
-    await expect(manager.signinSilent()).rejects.toBeInstanceOf(ErrorResponse);
+    const refused = expect(manager.signinSilent()).rejects.toBeInstanceOf(ErrorResponse);
+    await vi.advanceTimersByTimeAsync(0);
+    // The other tab won the race and stores its rotated token a moment later.
+    await manager.storeUser(new User({ ...user(), refresh_token: "rotated-by-other-tab" }));
+    await vi.advanceTimersByTimeAsync(2000);
+    await refused;
 
-    expect((await manager.getUser())?.refresh_token).toBe("other-sign-in");
+    expect((await manager.getUser())?.refresh_token).toBe("rotated-by-other-tab");
   });
 });
 

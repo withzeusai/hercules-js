@@ -39,7 +39,13 @@ const END_SESSION_TIMEOUT_MS = 5000;
 // that cannot recover a lost reply, so retries stop a minute short of it and
 // leave the refresh lock to the next renewal.
 const REFRESH_RETRY_WINDOW_MS = 240_000;
+// Starting at 10 s keeps a device to three tries a minute, so many devices
+// behind one office address stay under the auth server's per-address limit.
+const FIRST_REFRESH_RETRY_DELAY_MS = 10_000;
 const MAX_REFRESH_RETRY_DELAY_MS = 30_000;
+// Without Web Locks two tabs can send one token at once, and the loser is
+// refused while the winner is still storing the rotated token.
+const REFUSAL_SETTLE_MS = 2_000;
 const MAX_REFRESH_TIMEOUT_SECONDS = 60;
 
 // A refresh that failed in transit may still have rotated the token, so only
@@ -259,12 +265,16 @@ export class HerculesUserManager extends UserManager {
         });
       } catch (err) {
         if (err instanceof ErrorResponse && err.error === "invalid_grant") {
+          await new Promise((resolve) => setTimeout(resolve, REFUSAL_SETTLE_MS));
           const stored = await this._loadUser().catch(() => null);
           if (stored?.refresh_token === refreshToken) await this.removeUser();
           throw err;
         }
         if (isFinalRefreshError(err)) throw err;
-        const backoff = Math.min(1000 * 2 ** attempt, MAX_REFRESH_RETRY_DELAY_MS);
+        const backoff = Math.min(
+          FIRST_REFRESH_RETRY_DELAY_MS * 2 ** attempt,
+          MAX_REFRESH_RETRY_DELAY_MS,
+        );
         await waitBeforeRetry(backoff, deadline - Date.now());
         // Checked after the wait: a suspended tab or sleeping device can wake late.
         if (Date.now() >= deadline) throw err;
