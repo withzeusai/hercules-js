@@ -589,6 +589,19 @@ describe("HerculesUserManager refresh", () => {
     expect((await manager.getUser())?.refresh_token).toBe("opaque-refresh-token");
   });
 
+  it("does not retry after waking from a sleep that outlasted the window", async () => {
+    stubTokenEndpoint(lost, async () => rotated());
+    const { manager } = await signedIn();
+
+    const refreshing = expect(manager.signinSilent()).rejects.toThrow("Failed to fetch");
+    await vi.advanceTimersByTimeAsync(0);
+    vi.setSystemTime(Date.now() + 301_000);
+    document.dispatchEvent(new Event("visibilitychange"));
+
+    await refreshing;
+    expect(sentTokens).toHaveLength(1);
+  });
+
   it("does not retry once another sign-in replaced the session", async () => {
     stubTokenEndpoint(lost, async () => rotated());
     const { manager } = await signedIn();

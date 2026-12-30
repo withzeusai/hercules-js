@@ -263,9 +263,11 @@ export class HerculesUserManager extends UserManager {
           if (stored?.refresh_token === refreshToken) await this.removeUser();
           throw err;
         }
-        const remaining = deadline - Date.now();
-        if (isFinalRefreshError(err) || remaining <= 0) throw err;
-        await waitBeforeRetry(Math.min(1000 * 2 ** attempt, MAX_REFRESH_RETRY_DELAY_MS), remaining);
+        if (isFinalRefreshError(err)) throw err;
+        const backoff = Math.min(1000 * 2 ** attempt, MAX_REFRESH_RETRY_DELAY_MS);
+        await waitBeforeRetry(backoff, deadline - Date.now());
+        // Checked after the wait: a suspended tab or sleeping device can wake late.
+        if (Date.now() >= deadline) throw err;
         await this.assertSessionUnchanged(refreshToken);
       }
     }
