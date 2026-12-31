@@ -2,7 +2,12 @@
  * The route that serves the app's tools on its own domain, in front of the
  * real tool server: `fetch` answers for the two hosts a deployed app has.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createViteServer } from "vitest/node";
 import { tool, type ToolCtx } from "../convex";
 import { handleMcpRoute } from "../tanstack-start";
 import { createToolServer, type ToolServer } from "../tool-server";
@@ -132,6 +137,27 @@ describe("handleMcpRoute", () => {
     const response = await send(OWN_URL);
     expect(response.status).toBe(405);
     expect(response.headers.get("allow")).toBe("POST");
+  });
+
+  it("finds Convex when only Vite knows the URL, as on a published app", async () => {
+    // Vite itself, since Vitest answers `import.meta.env` from `process.env`.
+    vi.stubEnv("VITE_CONVEX_URL", undefined);
+    const envDir = await mkdtemp(join(tmpdir(), "agents-env-"));
+    onTestFinished(() => rm(envDir, { recursive: true, force: true }));
+    await writeFile(join(envDir, ".env"), "VITE_CONVEX_URL=https://happy-otter-123.convex.cloud\n");
+    const app = await createViteServer({
+      configFile: false,
+      envDir,
+      logLevel: "silent",
+      server: { middlewareMode: true, ws: false },
+    });
+    onTestFinished(() => app.close());
+
+    const route = fileURLToPath(new URL("../tanstack-start.ts", import.meta.url));
+    const loaded = (await app.ssrLoadModule(route)) as typeof import("../tanstack-start");
+    const request = new Request(`https://my-site.xyz${METADATA_PATH}`);
+    expect((await loaded.handleMcpRoute()({ request })).status).toBe(200);
+    expect(received.map(({ url }) => url)).toEqual([`${SITE}${METADATA_PATH}`]);
   });
 
   it("takes the Convex site it is given, and says so when it knows none", async () => {
