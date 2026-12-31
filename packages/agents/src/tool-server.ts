@@ -9,6 +9,7 @@ import { httpActionGeneric, type HttpRouter } from "convex/server";
 import { ConvexError } from "convex/values";
 import type { ToolCtx, ToolsDefinition } from "./convex";
 import { createTokenVerifier, deploymentOrigins } from "./jwt";
+import { MCP_URL_HEADER, METADATA_PREFIX } from "./mcp-url";
 import { checkToolAccess, createMcpHandler, type McpTool } from "./server";
 
 declare const process: { env: Record<string, string | undefined> } | undefined;
@@ -76,6 +77,20 @@ function describeConvexError(error: unknown): string | null {
   return null;
 }
 
+/** The URL on the app's own domain that `externalClients` names, or null when it names none. */
+function ownUrlOf(externalClients: ToolsDefinition["externalClients"], path: string) {
+  if (typeof externalClients !== "object") return null;
+  const { url } = externalClients;
+  const { protocol, origin } = URL.canParse(url) ? new URL(url) : {};
+  // It is compared with a token's audience as it is written.
+  if (protocol !== "https:" || url !== `${origin}${path}`) {
+    throw new Error(
+      `externalClients.url "${url}" must be this server's URL on the app's own domain, such as "https://my-site.xyz${path}"`,
+    );
+  }
+  return url;
+}
+
 /** Builds the server `defineTools` declares. Throws on a name or a tool that cannot be served. */
 export function createToolServer(definition: ToolsDefinition): ToolServer {
   const name = definition.name ?? DEFAULT_SERVER_NAME;
@@ -100,9 +115,9 @@ export function createToolServer(definition: ToolsDefinition): ToolServer {
     tools[toolName] = record;
   }
   const path = definition.name === undefined ? "/mcp" : `/mcp/${name}`;
-  // Where RFC 9728 puts the metadata of a server that is not at its origin's root.
-  const metadataPath = `/.well-known/oauth-protected-resource${path}`;
-  const externalClients = definition.externalClients === true;
+  const metadataPath = `${METADATA_PREFIX}${path}`;
+  const externalClients = Boolean(definition.externalClients);
+  const ownUrl = ownUrlOf(definition.externalClients, path);
 
   let handler: ((request: Request, ctx: ToolCtx) => Promise<Response>) | null = null;
 
@@ -114,7 +129,8 @@ export function createToolServer(definition: ToolsDefinition): ToolServer {
         (origin) => `${origin}${path}`,
       );
     if (issuer === undefined || first === undefined) return null;
-    return { issuer, audiences: [first, ...others] };
+    const own = ownUrl === null ? [] : [ownUrl];
+    return { issuer, audiences: [first, ...others, ...own] };
   }
 
   function notConfigured(): Response {
@@ -131,8 +147,11 @@ export function createToolServer(definition: ToolsDefinition): ToolServer {
   /**
    * The server's URL as this request's client knows it. A client drops
    * metadata that names another URL than the one it was given (RFC 9728).
+   * One of the server's own, whatever the request says.
    */
   function resourceUrl(request: Request, { audiences }: ServerConfig): string {
+    const passedOnFrom = request.headers.get(MCP_URL_HEADER);
+    if (passedOnFrom !== null && audiences.includes(passedOnFrom)) return passedOnFrom;
     const reachedAt = `${new URL(request.url).origin}${path}`;
     return audiences.includes(reachedAt) ? reachedAt : audiences[0];
   }

@@ -12,7 +12,8 @@
       "@usehercules/agents": ["./src/index.ts"],
       "@usehercules/agents/convex": ["./src/convex.ts"],
       "@usehercules/agents/react": ["./src/react.ts"],
-      "@usehercules/agents/tanstack": ["./src/tanstack.ts"]
+      "@usehercules/agents/tanstack": ["./src/tanstack.ts"],
+      "@usehercules/agents/tanstack-start": ["./src/tanstack-start.ts"]
     }
   },
   "include": ["src/**/*"],

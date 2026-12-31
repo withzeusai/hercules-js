@@ -138,6 +138,7 @@ const SURFACE: Record<string, Surface> = {
       "UnknownName",
     ],
   },
+  "./tanstack-start": { values: ["handleMcpRoute"], types: ["HandleMcpRouteOptions"] },
   // Types only: Convex's code generation reads `ComponentApi` from this path.
   "./_generated/component": { values: [], types: ["ComponentApi"] },
 };
@@ -216,12 +217,12 @@ describe("the package's public surface", () => {
     }
   });
 
-  it("counts 83 names, and the README names every one", () => {
+  it("counts 85 names, and the README names every one", () => {
     const names = Object.entries(SURFACE).flatMap(([entry, surface]) =>
       [...surface.values, ...surface.types].map((name) => ({ entry, name })),
     );
     // A name is frozen once it is published. This number moves on purpose only.
-    expect(names).toHaveLength(83);
+    expect(names).toHaveLength(85);
     const undocumented = names
       // The component is the default export of its entry point, and the README names it there.
       .filter(({ name }) => name !== "default")

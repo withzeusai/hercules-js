@@ -28,7 +28,13 @@ function dropUnusedRuntime() {
 export default defineConfig((options) => [
   {
     ...options,
-    entry: ["src/index.ts", "src/convex.ts", "src/react.ts", "src/tanstack.ts"],
+    entry: [
+      "src/index.ts",
+      "src/convex.ts",
+      "src/react.ts",
+      "src/tanstack.ts",
+      "src/tanstack-start.ts",
+    ],
     define,
     dts: true,
     sourcemap: true,

@@ -15,6 +15,7 @@ import type * as Convex from "../convex";
 import type * as Root from "../index";
 import type * as ReactEntry from "../react";
 import type * as Tanstack from "../tanstack";
+import type * as TanstackStart from "../tanstack-start";
 
 type IsAny<T> = 0 extends 1 & T ? true : false;
 /** `false` when none of the listed types is `any`. */
@@ -38,6 +39,7 @@ describe("the values each entry point exports", () => {
       | "herculesConnection"
       | "useThreadSync"
     >();
+    expectTypeOf<keyof typeof TanstackStart>().toEqualTypeOf<"handleMcpRoute">();
     expectTypeOf<keyof typeof Config>().toEqualTypeOf<"default">();
     expectTypeOf<keyof typeof Generated>().toEqualTypeOf<never>();
   });
@@ -146,6 +148,10 @@ describe("the types each entry point exports", () => {
     >().toEqualTypeOf<false>();
     expectTypeOf<Tanstack.AgentThread>().toEqualTypeOf<Convex.AgentThread>();
     expectTypeOf<Tanstack.PageActionHandler>().toEqualTypeOf<ReactEntry.PageActionHandler>();
+  });
+
+  it("are all there from /tanstack-start", () => {
+    expectTypeOf<keyof TanstackStart.HandleMcpRouteOptions>().toEqualTypeOf<"convexSiteUrl">();
   });
 
   it("is the component's API from /_generated/component", () => {
