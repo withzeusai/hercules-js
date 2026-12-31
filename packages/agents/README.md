@@ -1069,18 +1069,47 @@ export const supportTools = defineTools({ name: "support", tools: { ... } }); //
 export const billingTools = defineTools({ name: "billing", tools: { ... } }); // /mcp/billing
 ```
 
+### Claude, ChatGPT and other MCP clients
+
+Set `externalClients` to let the app's users connect an assistant of their
+own: Claude, Claude Code, ChatGPT or Codex.
+
+```ts
+export const tools = defineTools({ externalClients: true, tools: { ... } });
+```
+
+The user gives the client the server's URL,
+`https://<deployment>.convex.site/mcp`. The client sends them to the app's
+own sign-in page, where they sign in and approve it. From then on it calls
+the tools as that user: the handler's `caller` is the same `"user"` as in a
+call a Hercules agent makes for them, with `agentId` null.
+
+- **It is off by default.** Until it is set, only Hercules can call the
+  server.
+- **It opens every tool that takes `"user"`.** Before turning it on, read
+  each as something a user's own assistant may do with the app. To open only
+  some, put them in a server of their own: see "Several servers".
+- **The app's sign-in rules apply.** Someone the app does not let in cannot
+  connect a client, and one whose access is taken away loses it here too,
+  within 15 minutes.
+- **Hercules decides which clients can sign in.** It needs Hercules Auth 2.0,
+  and is being turned on organization by organization. Until it is on for
+  yours, a client is told where to sign in and cannot finish.
+
 ### How tokens are checked
 
 A request must carry an RS256 JWT signed by the app's Hercules Auth
 (`HERCULES_OIDC_AUTHORITY`), issued for this server's own URL, and not
-expired. It must say who is calling in its `hercules_principal` claim: a
-token without one is refused. Keys come from the issuer's OpenID discovery
-document and are cached for a few minutes. While they cannot be fetched, and
-for a key the cached set lacks until the keys may be fetched again (a short
-wait, as after a key rotation), the server answers 503 with
-`Retry-After`, never 401: that says nothing about the token. It answers 401
-for an unknown key only when the keys were fetched after the token came and
-its key is still not among them.
+expired. A call from Hercules says who it is for in the token's
+`hercules_principal` claim. A token without one is refused, unless
+`externalClients` is set and it is an access token (`typ: "at+jwt"`) that
+Hercules Auth issued to a client for one of the app's users. Keys come from
+the issuer's OpenID discovery document and are cached for a few minutes.
+While they cannot be fetched, and for a key the cached set lacks until the
+keys may be fetched again (a short wait, as after a key rotation), the server
+answers 503 with `Retry-After`, never 401: that says nothing about the token.
+It answers 401 for an unknown key only when the keys were fetched after the
+token came and its key is still not among them.
 
 Hercules calls a server at `/mcp`, or `/mcp/<name>` for a named one, on the
 deployment's own `https://<name>.convex.site`, and signs its tokens for that
@@ -1127,6 +1156,7 @@ without its timing. That timing is the package's own to tune.
 | `limit`                     | `thread`, `readThread`, `readThreadDetails`, `useThreadSync` | 100 messages                                                           |
 | `name`                      | `defineTools`                                                | One server, routed at `/mcp`. A named one is at `/mcp/<name>`          |
 | `audiences`                 | `defineTools`                                                | The deployment's own URLs for the server: see "How tokens are checked" |
+| `externalClients`           | `defineTools`                                                | `false`: only Hercules can call the server                             |
 | `principals`                | `tool`                                                       | `["user"]`                                                             |
 | `agentOrigins`              | `tool`, when it lists `"agent"`                              | `["app"]`                                                              |
 | `pageActions`               | `herculesConnection`, `useAgentThread`                       | None: the page runs no page action                                     |
@@ -1189,14 +1219,15 @@ API and add nothing to it: what is promised is what this README says.
 - What `onRunFinished` is called with, and what a tool's handler is called
   with.
 - The routes the package serves in the app: `POST /hercules/agents/events`,
-  and `/mcp` or `/mcp/<name>`.
+  `/mcp` or `/mcp/<name>`, and for a server that sets `externalClients`, the
+  same path after `/.well-known/oauth-protected-resource`.
 - The option defaults that decide what an app's code means: what `apiKey`,
   `apiUrl` and `issuer` are read from, that `pageActions` is none, that
   `exposeToolDetails` is `false`, that there is no hourly limit unless
   `limits` sets one, that a tool's `principals` is `["user"]` and its
-  `agentOrigins` is `["app"]`, and where a tool server is routed. A change to
-  one of these changes who can call a tool or what a page sees, so it takes
-  a new major version.
+  `agentOrigins` is `["app"]`, that `externalClients` is `false`, and where a
+  tool server is routed. A change to one of these changes who can call a tool
+  or what a page sees, so it takes a new major version.
 
 ### What may change in a minor version
 

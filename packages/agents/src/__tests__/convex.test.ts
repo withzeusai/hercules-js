@@ -2,7 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defineTools, ToolError, tool, type ConvexTool, type ToolCtx } from "../convex";
 import { validatorToJsonSchema } from "../json-schema";
-import { createToolServer, toolRecordOf } from "../tool-server";
+import { createToolServer, toolRecordOf, type ToolServer } from "../tool-server";
 import { createTokenVerifier } from "../jwt";
 import { createMcpHandler, type JsonSchema, type McpTool } from "../server";
 import {
@@ -683,5 +683,140 @@ describe("defineTools", () => {
       rpcRequest(token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "peek" } }),
     );
     expect(seen).toEqual(["runAction", "runMutation", "runQuery"]);
+  });
+});
+
+describe("externalClients", () => {
+  const METADATA_URL =
+    "https://happy-otter-123.convex.site/.well-known/oauth-protected-resource/mcp";
+  const CLIENT_ID = "https://claude.ai/oauth/claude-code-client-metadata";
+  const whoami = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "whoami" } };
+
+  let open: ToolServer;
+  let closed: ToolServer;
+
+  beforeEach(() => {
+    vi.stubEnv("HERCULES_OIDC_AUTHORITY", ISSUER);
+    vi.stubEnv("CONVEX_SITE_URL", "https://happy-otter-123.convex.site");
+    vi.stubGlobal("fetch", issuer.fetch);
+    open = createToolServer({ externalClients: true, tools: { whoami: tools.whoami } });
+    closed = createToolServer({ tools: { whoami: tools.whoami } });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  /** What Hercules Auth issues such a client for a user: no Hercules claims, and its own type. */
+  function accessToken(claims: Record<string, unknown> = {}, typ = "at+jwt"): Promise<string> {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    return issuer.sign(
+      {
+        iss: ISSUER,
+        sub: "user_123",
+        aud: [AUDIENCE, `${ISSUER}/api/auth/oauth2/userinfo`],
+        azp: CLIENT_ID,
+        scope: "openid offline_access",
+        iat: nowSeconds,
+        exp: nowSeconds + 900,
+        ...claims,
+      },
+      { typ },
+    );
+  }
+
+  it("tells a client with no token, or a bad one, where to sign in", async () => {
+    const missing = await open.handle(ctx, rpcRequest(null, whoami));
+    expect(missing.status).toBe(401);
+    expect(missing.headers.get("www-authenticate")).toBe(
+      `Bearer resource_metadata="${METADATA_URL}"`,
+    );
+    const expired = await open.handle(ctx, rpcRequest(await accessToken({ exp: 1 }), whoami));
+    expect(expired.status).toBe(401);
+    expect(expired.headers.get("www-authenticate")).toBe(
+      `Bearer error="invalid_token", error_description="The token has expired", resource_metadata="${METADATA_URL}"`,
+    );
+    // A server that did not opt in points nobody anywhere.
+    const refused = await closed.handle(ctx, rpcRequest(null, whoami));
+    expect(refused.headers.get("www-authenticate")).toBe("Bearer");
+  });
+
+  it("serves the metadata the challenge points at, for the URL the client was given", async () => {
+    const response = open.handleMetadata(new Request(METADATA_URL));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      resource: AUDIENCE,
+      authorization_servers: [ISSUER],
+      bearer_methods_supported: ["header"],
+    });
+
+    // Behind a custom domain too, whichever of its addresses the client uses.
+    vi.stubEnv("CONVEX_SITE_URL", "https://api.example.com");
+    vi.stubEnv("CONVEX_CLOUD_URL", "https://happy-otter-123.convex.cloud");
+    for (const origin of ["https://api.example.com", "https://happy-otter-123.convex.site"]) {
+      const metadata = open.handleMetadata(
+        new Request(`${origin}/.well-known/oauth-protected-resource/mcp`),
+      );
+      expect(await metadata.json()).toMatchObject({ resource: `${origin}/mcp` });
+    }
+  });
+
+  it("answers 500 for its metadata while the deployment has no auth configured", () => {
+    vi.stubEnv("HERCULES_OIDC_AUTHORITY", "");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(open.handleMetadata(new Request(METADATA_URL)).status).toBe(500);
+    errors.mockRestore();
+  });
+
+  it("runs a tool as the user who signed in to the client", async () => {
+    const response = await open.handle(ctx, rpcRequest(await accessToken(), whoami));
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as RpcBody;
+    expect(body.result?.content?.[0]?.text).toBe(`${ISSUER}|user_123`);
+  });
+
+  it("refuses the same token on a server that did not opt in", async () => {
+    const response = await closed.handle(ctx, rpcRequest(await accessToken(), whoami));
+    expect(response.status).toBe(401);
+  });
+
+  it.each([
+    ["a user's session token", {}, "JWT"],
+    ["one issued for another server", { aud: "https://sad-otter-999.convex.site/mcp" }, "at+jwt"],
+    ["one a client got for itself", { sub: CLIENT_ID }, "at+jwt"],
+    ["one that names no client", { azp: undefined }, "at+jwt"],
+    ["one whose user reads like an agent", { sub: `agent:${AGENT_ID}` }, "at+jwt"],
+    ["one with a principal it does not know", { hercules_principal: "robot" }, "at+jwt"],
+    ["one with a principal that is no name", { hercules_principal: null }, "at+jwt"],
+  ])("refuses %s", async (_name, claims, typ) => {
+    const response = await open.handle(ctx, rpcRequest(await accessToken(claims, typ), whoami));
+    expect(response.status).toBe(401);
+  });
+
+  it("still takes Hercules's own calls, as who they are for", async () => {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const token = await issuer.sign(
+      userClaims({ sub: `agent:${AGENT_ID}`, hercules_principal: "agent", exp: nowSeconds + 600 }),
+      { typ: "hercules-app+jwt" },
+    );
+    const list = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+    const response = await open.handle(ctx, rpcRequest(token, list));
+    // An agent with no end user and no origin: signed in, and offered no tool.
+    expect(((await response.json()) as RpcBody).result?.tools).toEqual([]);
+  });
+
+  it("routes the metadata only when it is on", () => {
+    const paths = (definition: Parameters<typeof defineTools>[0]) => {
+      const route = vi.fn();
+      defineTools(definition).registerRoutes({ route } as never);
+      return route.mock.calls.map(([spec]) => `${spec.method} ${spec.path}`);
+    };
+    expect(paths({ name: "support", externalClients: true, tools: {} })).toEqual([
+      "POST /mcp/support",
+      "GET /mcp/support",
+      "GET /.well-known/oauth-protected-resource/mcp/support",
+    ]);
+    expect(paths({ externalClients: false, tools: {} })).toEqual(["POST /mcp", "GET /mcp"]);
   });
 });

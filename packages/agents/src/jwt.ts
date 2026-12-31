@@ -17,6 +17,8 @@ export interface TokenVerifierOptions {
 export interface VerifiedToken {
   issuer: string;
   subject: string;
+  /** The `typ` of its header, which is signed like the rest, or null. */
+  type: string | null;
   claims: Record<string, unknown>;
 }
 
@@ -278,7 +280,8 @@ export function createTokenVerifier(options: TokenVerifierOptions) {
     if (typeof subject !== "string" || subject.length === 0) {
       return { ok: false, reason: "malformed" };
     }
-    return { ok: true, token: { issuer, subject, claims } };
+    const type = typeof header["typ"] === "string" ? header["typ"] : null;
+    return { ok: true, token: { issuer, subject, type, claims } };
   }
 
   return { verify };
