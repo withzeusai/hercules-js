@@ -319,6 +319,19 @@ export interface ToolsDefinition {
   /** Guidance for the calling model on how to use this server's tools. */
   instructions?: string;
   tools: Readonly<Record<string, ConvexTool>>;
+  /**
+   * Lets MCP clients outside Hercules use this server: Claude, Claude Code,
+   * ChatGPT and Codex. Someone who adds the server's URL to one signs in to
+   * the app, approves the client, and it then calls the tools as them. A
+   * handler reads that call like any other of the user's, with
+   * `caller.principal` `"user"` and `caller.agentId` null.
+   *
+   * Defaults to `false`: only Hercules can call the server. Every tool that
+   * takes `"user"` opens at once, so before turning it on, read each as
+   * something a user's own assistant may do with the app. To open only some,
+   * put them in a server of their own with `name`.
+   */
+  externalClients?: boolean;
   /** The app's Hercules Auth URL. Defaults to the `HERCULES_OIDC_AUTHORITY` environment variable. */
   issuer?: string;
   /**

@@ -172,7 +172,12 @@ function event(
 const DELIVERY_TOKEN = {
   verify: async () => ({
     ok: true as const,
-    token: { issuer: ISSUER, subject: "hercules", claims: { hercules_principal: "hercules" } },
+    token: {
+      issuer: ISSUER,
+      subject: "hercules",
+      type: null,
+      claims: { hercules_principal: "hercules" },
+    },
   }),
 };
 
@@ -203,7 +208,12 @@ async function deliver(_support: HerculesAgents, ...events: unknown[]) {
     {
       verify: async () => ({
         ok: true,
-        token: { issuer: ISSUER, subject: "hercules", claims: { hercules_principal: "hercules" } },
+        token: {
+          issuer: ISSUER,
+          subject: "hercules",
+          type: null,
+          claims: { hercules_principal: "hercules" },
+        },
       }),
     },
   );

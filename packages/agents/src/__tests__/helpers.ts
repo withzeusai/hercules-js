@@ -20,7 +20,7 @@ export interface TestIssuer {
   jwksFetches: () => number;
   sign: (
     claims: Record<string, unknown>,
-    options?: { kid?: string; alg?: string; key?: CryptoKey },
+    options?: { kid?: string; alg?: string; typ?: string; key?: CryptoKey },
   ) => Promise<string>;
   setReachable: (reachable: boolean) => void;
 }
@@ -65,7 +65,11 @@ export async function createTestIssuer(kid = "key-1"): Promise<TestIssuer> {
     },
     async sign(claims, options = {}) {
       const header = base64Url(
-        JSON.stringify({ alg: options.alg ?? "RS256", kid: options.kid ?? kid, typ: "JWT" }),
+        JSON.stringify({
+          alg: options.alg ?? "RS256",
+          kid: options.kid ?? kid,
+          typ: options.typ ?? "JWT",
+        }),
       );
       const payload = base64Url(JSON.stringify(claims));
       const signature = await crypto.subtle.sign(

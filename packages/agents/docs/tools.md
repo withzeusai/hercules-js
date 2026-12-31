@@ -87,7 +87,10 @@ export const tools = defineTools({
 ## Who the caller can be
 
 - **A `"user"` caller is the end user this app started the run for**, with
-  `send`. Hercules names a user to an app's tools for nothing else.
+  `send`. Hercules names a user to an app's tools for nothing else. On a
+  server that sets `externalClients` it can also be a user who connected an
+  assistant of their own, such as Claude or ChatGPT: `caller.agentId` is null
+  then. See "Claude, ChatGPT and other MCP clients" in the README.
 - **A turn someone else adds to a user's thread is not that user asking.** A
   thread outlives the run that opened it, and Hercules can take a later
   message on it from somewhere else: from the Hercules console, or from a run
@@ -140,9 +143,10 @@ events route's), and the caller in `hercules_principal`.
 If the app verifies that issuer's tokens anywhere else by hand, in another
 HTTP route or another service, that code should check that `aud` is the
 audience it expects. It can also check the token's type: every token
-Hercules sends the app carries `typ: "hercules-app+jwt"` in its header, and
-a user's session token carries no such `typ`. A token made for the tools
-server is then never taken for anything else.
+Hercules sends the app carries `typ: "hercules-app+jwt"` in its header, one
+that a user's own MCP client gets carries `typ: "at+jwt"`, and a user's
+session token carries neither. A token made for the tools server is then
+never taken for anything else.
 
 ## Several servers
 

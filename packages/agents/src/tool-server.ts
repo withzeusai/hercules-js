@@ -51,6 +51,13 @@ export interface ToolServer {
   registerRoutes(http: HttpRouter): void;
   /** Answers one MCP request. `registerRoutes` uses it; tests call it directly. */
   handle(ctx: ToolCtx, request: Request): Promise<Response>;
+  /** Answers one request for the server's protected resource metadata, as `handle` does. */
+  handleMetadata(request: Request): Response;
+}
+
+interface ServerConfig {
+  issuer: string;
+  audiences: readonly [string, ...string[]];
 }
 
 const DEFAULT_SERVER_NAME = "default";
@@ -93,25 +100,59 @@ export function createToolServer(definition: ToolsDefinition): ToolServer {
     tools[toolName] = record;
   }
   const path = definition.name === undefined ? "/mcp" : `/mcp/${name}`;
+  // Where RFC 9728 puts the metadata of a server that is not at its origin's root.
+  const metadataPath = `/.well-known/oauth-protected-resource${path}`;
+  const externalClients = definition.externalClients === true;
 
   let handler: ((request: Request, ctx: ToolCtx) => Promise<Response>) | null = null;
+
+  function resolveConfig(): ServerConfig | null {
+    const issuer = definition.issuer ?? env("HERCULES_OIDC_AUTHORITY");
+    const [first, ...others] =
+      definition.audiences ??
+      deploymentOrigins(env("CONVEX_SITE_URL"), env("CONVEX_CLOUD_URL")).map(
+        (origin) => `${origin}${path}`,
+      );
+    if (issuer === undefined || first === undefined) return null;
+    return { issuer, audiences: [first, ...others] };
+  }
+
+  function notConfigured(): Response {
+    // 500, which a caller tries again: the environment may only not be set yet.
+    console.error(
+      "MCP server is not configured: HERCULES_OIDC_AUTHORITY or CONVEX_SITE_URL is unset",
+    );
+    return new Response(JSON.stringify({ error: "not_configured" }), {
+      status: 500,
+      headers: { "content-type": "application/json" },
+    });
+  }
+
+  /**
+   * The server's URL as this request's client knows it. A client drops
+   * metadata that names another URL than the one it was given (RFC 9728).
+   */
+  function resourceUrl(request: Request, { audiences }: ServerConfig): string {
+    const reachedAt = `${new URL(request.url).origin}${path}`;
+    return audiences.includes(reachedAt) ? reachedAt : audiences[0];
+  }
 
   // Built on the first request, not at import: environment variables are read
   // when the function runs, and the handler holds the key cache.
   function resolveHandler() {
     if (handler !== null) return handler;
-    const issuer = definition.issuer ?? env("HERCULES_OIDC_AUTHORITY");
-    const audiences =
-      definition.audiences ??
-      deploymentOrigins(env("CONVEX_SITE_URL"), env("CONVEX_CLOUD_URL")).map(
-        (origin) => `${origin}${path}`,
-      );
-    if (issuer === undefined || audiences.length === 0) return null;
+    const config = resolveConfig();
+    if (config === null) return null;
+    const { issuer, audiences } = config;
     handler = createMcpHandler<ToolCtx>({
       name,
       tools,
       verifier: createTokenVerifier({ issuer, audiences }),
       describeError: describeConvexError,
+      ...(externalClients && {
+        resourceMetadataUrl: (request: Request) =>
+          `${new URL(resourceUrl(request, config)).origin}${metadataPath}`,
+      }),
       ...(definition.instructions !== undefined && { instructions: definition.instructions }),
     });
     return handler;
@@ -119,16 +160,7 @@ export function createToolServer(definition: ToolsDefinition): ToolServer {
 
   async function handle(ctx: ToolCtx, request: Request): Promise<Response> {
     const resolved = resolveHandler();
-    if (resolved === null) {
-      // 500, which a caller tries again: the environment may only not be set yet.
-      console.error(
-        "MCP server is not configured: HERCULES_OIDC_AUTHORITY or CONVEX_SITE_URL is unset",
-      );
-      return new Response(JSON.stringify({ error: "not_configured" }), {
-        status: 500,
-        headers: { "content-type": "application/json" },
-      });
-    }
+    if (resolved === null) return notConfigured();
     // Only the three calls, so nothing else on Convex's context can be reached from a tool.
     const toolCtx: ToolCtx = {
       runQuery: ctx.runQuery,
@@ -138,15 +170,37 @@ export function createToolServer(definition: ToolsDefinition): ToolServer {
     return resolved(request, toolCtx);
   }
 
+  // No `scopes_supported`: a tool is not picked by scope, and a client that
+  // finds none asks for what Hercules Auth offers, which lets it stay signed in.
+  function handleMetadata(request: Request): Response {
+    const config = resolveConfig();
+    if (config === null) return notConfigured();
+    return new Response(
+      JSON.stringify({
+        resource: resourceUrl(request, config),
+        authorization_servers: [config.issuer],
+        bearer_methods_supported: ["header"],
+      }),
+      { headers: { "content-type": "application/json", "cache-control": "no-store" } },
+    );
+  }
+
   return {
     name,
     path,
     handle,
+    handleMetadata,
     registerRoutes(http) {
       const action = httpActionGeneric((ctx, request) => handle(ctx, request));
       // GET is routed too, so a client probing for an event stream reads 405, not a 404.
       http.route({ path, method: "POST", handler: action });
       http.route({ path, method: "GET", handler: action });
+      if (!externalClients) return;
+      http.route({
+        path: metadataPath,
+        method: "GET",
+        handler: httpActionGeneric(async (_ctx, request) => handleMetadata(request)),
+      });
     },
   };
 }

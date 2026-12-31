@@ -190,7 +190,7 @@ describe("the members an app can call", () => {
   it("are exactly these on what defineTools returns and takes", () => {
     expectTypeOf<keyof Convex.DefinedTools>().toEqualTypeOf<"registerRoutes">();
     expectTypeOf<keyof Convex.ToolsDefinition>().toEqualTypeOf<
-      "name" | "instructions" | "tools" | "issuer" | "audiences"
+      "name" | "instructions" | "tools" | "externalClients" | "issuer" | "audiences"
     >();
     expectTypeOf<keyof Convex.ToolDefinition<{}, undefined, "user">>().toEqualTypeOf<
       "description" | "args" | "returns" | "annotations" | "principals" | "agentOrigins" | "handler"

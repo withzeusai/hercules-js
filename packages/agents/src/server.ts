@@ -8,7 +8,7 @@
  * with one JSON body. There are no sessions and no server-sent events.
  */
 import type { UnknownName } from "./api";
-import { bearerTokenOf, type TokenFailure, type TokenVerifier } from "./jwt";
+import { bearerTokenOf, type TokenFailure, type TokenVerifier, type VerifiedToken } from "./jwt";
 
 export type JsonSchema = Record<string, unknown>;
 
@@ -139,6 +139,12 @@ export interface McpHandlerOptions<Ctx> {
   tools: Readonly<Record<string, McpTool<Ctx>>>;
   verifier: TokenVerifier;
   /**
+   * Set for a server that MCP clients outside Hercules may use: the URL of its
+   * protected resource metadata, as this request's client reaches it. A client
+   * with no valid token is sent there to learn where to sign in.
+   */
+  resourceMetadataUrl?: (request: Request) => string;
+  /**
    * The message to send for an error a handler threw, or null to send a
    * generic one. Lets an adapter pass on its backend's user-facing errors.
    */
@@ -196,14 +202,17 @@ const TOKEN_FAILURE_DESCRIPTIONS: Record<TokenFailure, string> = {
   keys_unavailable: "The signing keys could not be loaded",
 };
 
-function unauthorized(reason: TokenFailure): Response {
+function unauthorized(reason: TokenFailure, resourceMetadataUrl: string | null): Response {
   if (reason === "keys_unavailable") {
     return json(503, { error: "temporarily_unavailable" }, { "retry-after": "5" });
   }
-  const challenge =
+  // A request that sent no token is told no error (RFC 6750, section 3.1).
+  const params =
     reason === "missing"
-      ? "Bearer"
-      : `Bearer error="invalid_token", error_description="${TOKEN_FAILURE_DESCRIPTIONS[reason]}"`;
+      ? []
+      : [`error="invalid_token"`, `error_description="${TOKEN_FAILURE_DESCRIPTIONS[reason]}"`];
+  if (resourceMetadataUrl !== null) params.push(`resource_metadata="${resourceMetadataUrl}"`);
+  const challenge = params.length > 0 ? `Bearer ${params.join(", ")}` : "Bearer";
   return json(401, { error: "unauthorized" }, { "www-authenticate": challenge });
 }
 
@@ -218,17 +227,40 @@ function agentIdOf(value: string | null): string | null {
   return id.length > 0 ? id : null;
 }
 
+/** The `typ` of an OAuth access token (RFC 9068). A session's ID token has another, or none. */
+const ACCESS_TOKEN_TYPE = "at+jwt";
+
 /**
- * Reads the caller out of a verified token, or null when its claims do not
- * name one. `hercules_principal` is required: a token without it is refused,
- * never read as a user. Claims it does not name here are not read, so a
- * token that carries more than these reads the same.
+ * The user who signed in to an MCP client outside Hercules, or null when the
+ * token is not one such a client gets: an access token that Hercules Auth
+ * issued for this server to a client a user approved.
  */
-export function callerFromToken(token: {
-  issuer: string;
-  subject: string;
-  claims: Record<string, unknown>;
-}): KnownCaller | null {
+export function externalCallerFromToken(token: VerifiedToken): KnownCaller | null {
+  if (token.type?.toLowerCase() !== ACCESS_TOKEN_TYPE) return null;
+  // A token that says who Hercules is calling for is read by that alone.
+  if (token.claims["hercules_principal"] !== undefined) return null;
+  // One a client got for itself names the client: no user is behind it.
+  const clientId = stringClaim(token.claims, "azp");
+  if (clientId === null || token.subject === clientId) return null;
+  if (token.subject.startsWith(AGENT_SUBJECT_PREFIX)) return null;
+  return {
+    principal: "user",
+    tokenIdentifier: `${token.issuer}|${token.subject}`,
+    issuer: token.issuer,
+    subject: token.subject,
+    agentId: null,
+  };
+}
+
+/**
+ * Reads the caller out of a token Hercules signed for a call it makes, or null
+ * when its claims do not name one. `hercules_principal` is required: a token
+ * without it is never read as a user here. Claims it does not name here are
+ * not read, so a token that carries more than these reads the same.
+ */
+export function callerFromToken(
+  token: Pick<VerifiedToken, "issuer" | "subject" | "claims">,
+): KnownCaller | null {
   const principal = stringClaim(token.claims, "hercules_principal");
   if (principal === "agent") {
     const agentId = agentIdOf(token.subject);
@@ -374,10 +406,13 @@ export function createMcpHandler<Ctx>(options: McpHandlerOptions<Ctx>) {
       return json(405, { error: "method_not_allowed" }, { allow: "POST" });
     }
 
+    const metadataUrl = options.resourceMetadataUrl?.(request) ?? null;
     const verified = await options.verifier.verify(bearerTokenOf(request));
-    if (!verified.ok) return unauthorized(verified.reason);
-    const caller = callerFromToken(verified.token);
-    if (caller === null) return unauthorized("malformed");
+    if (!verified.ok) return unauthorized(verified.reason, metadataUrl);
+    const caller =
+      callerFromToken(verified.token) ??
+      (options.resourceMetadataUrl ? externalCallerFromToken(verified.token) : null);
+    if (caller === null) return unauthorized("malformed", metadataUrl);
     // An inspection token is how Hercules checks a server while the app is
     // being built: it lists every tool and can call none.
     const inspecting = verified.token.claims["hercules_inspect"] === true;
