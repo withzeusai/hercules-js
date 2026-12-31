@@ -59,8 +59,7 @@ export function handleMcpRoute(options: HandleMcpRouteOptions = {}) {
       return answer(405, "method_not_allowed", { allow: methods.join(", ") });
     }
 
-    const convexUrl = typeof process === "undefined" ? undefined : process.env["VITE_CONVEX_URL"];
-    const [convexSite] = deploymentOrigins(options.convexSiteUrl, convexUrl);
+    const [convexSite] = deploymentOrigins(options.convexSiteUrl, appConvexUrl());
     if (convexSite === undefined) {
       console.error(
         "The /mcp route does not know where Convex is: set convexSiteUrl, or VITE_CONVEX_URL to the deployment's convex.cloud URL",
@@ -88,6 +87,16 @@ export function handleMcpRoute(options: HandleMcpRouteOptions = {}) {
     answered.set("cache-control", "no-store");
     return new Response(response.body, { status: response.status, headers: answered });
   };
+}
+
+/**
+ * The app's `VITE_CONVEX_URL`. A published app's server has no such variable:
+ * Vite writes the value into the code instead, wherever it finds exactly
+ * `import.meta.env.VITE_CONVEX_URL`. One set where the server runs wins.
+ */
+function appConvexUrl(): string | undefined {
+  const set = typeof process === "undefined" ? undefined : process.env["VITE_CONVEX_URL"];
+  return set || (import.meta as { env?: { VITE_CONVEX_URL?: string } }).env?.VITE_CONVEX_URL;
 }
 
 function pickHeaders(from: Headers, names: readonly string[]): Headers {
