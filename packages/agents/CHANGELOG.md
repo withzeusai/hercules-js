@@ -1,5 +1,17 @@
 # @usehercules/agents
 
+## 1.1.0
+
+### Minor Changes
+
+- [#299](https://github.com/withzeusai/hercules-js/pull/299) [`fca7a46`](https://github.com/withzeusai/hercules-js/commit/fca7a469373161ae83fd6a19faadf719a4ec4f67) Thanks [@grant0417](https://github.com/grant0417)! - The app's users can connect Claude, Claude Code, ChatGPT or Codex to the app's tools. Set `externalClients: true` on `defineTools`: the tool server then tells such a client where to sign in, and takes the token Hercules Auth issues it once the user approves. The client's calls reach a tool's handler as that user, with `caller.agentId` null. Off by default: without it, only Hercules can call the server, as before.
+
+- [#300](https://github.com/withzeusai/hercules-js/pull/300) [`10a1972`](https://github.com/withzeusai/hercules-js/commit/10a19725a35eef9eef88a05d530b7abc385c545c) Thanks [@grant0417](https://github.com/grant0417)! - A TanStack Start app can serve its tools to Claude, ChatGPT and other MCP clients on its own domain, such as `https://my-site.xyz/mcp`. Name the URL with `externalClients: { url }` on `defineTools`, and mount `handleMcpRoute` from the new entry point `@usehercules/agents/tanstack-start` at `/mcp` and at `/.well-known/oauth-protected-resource/mcp`. The tools stay on Convex, and the Convex URL keeps working.
+
+### Patch Changes
+
+- [#302](https://github.com/withzeusai/hercules-js/pull/302) [`e523176`](https://github.com/withzeusai/hercules-js/commit/e5231762884623a10845e3f8689d4342ea80587f) Thanks [@grant0417](https://github.com/grant0417)! - `handleMcpRoute` finds the app's Convex deployment on a published app. It read `VITE_CONVEX_URL` only as a variable of the server, which such an app does not have, and answered 500 unless `convexSiteUrl` was set. It now also uses the value Vite builds into the app's code.
+
 ## 1.0.1
 
 ### Patch Changes

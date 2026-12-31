@@ -1,5 +1,13 @@
 # @usehercules/vite-tanstack
 
+## 1.2.1
+
+### Patch Changes
+
+- [#291](https://github.com/withzeusai/hercules-js/pull/291) [`fd3f753`](https://github.com/withzeusai/hercules-js/commit/fd3f753002aa37e26970a2a1a188022bfe5dd683) Thanks [@delbyte](https://github.com/delbyte)! - Fix the dev server failing to pre-bundle any dependency when the app depends on a server-only package such as `twilio`. Dependencies listed under `node.externalPackages` in `convex.json` are no longer bundled for the browser up front, and the dev server restarts when that list changes which dependencies it bundles. A listed package that browser code imports is still bundled.
+- Updated dependencies [[`fd3f753`](https://github.com/withzeusai/hercules-js/commit/fd3f753002aa37e26970a2a1a188022bfe5dd683)]:
+  - @usehercules/vite@2.1.2
+
 ## 1.2.0
 
 ### Minor Changes
