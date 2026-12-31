@@ -330,8 +330,12 @@ export interface ToolsDefinition {
    * takes `"user"` opens at once, so before turning it on, read each as
    * something a user's own assistant may do with the app. To open only some,
    * put them in a server of their own with `name`.
+   *
+   * `{ url }` turns it on and also serves it at a URL on the app's own domain,
+   * such as `https://my-site.xyz/mcp`. The app needs the routes that pass it
+   * on: `handleMcpRoute` in `@usehercules/agents/tanstack-start`.
    */
-  externalClients?: boolean;
+  externalClients?: boolean | { url: string };
   /** The app's Hercules Auth URL. Defaults to the `HERCULES_OIDC_AUTHORITY` environment variable. */
   issuer?: string;
   /**

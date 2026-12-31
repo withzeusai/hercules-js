@@ -13,13 +13,14 @@ so it fits in a Convex HTTP action. Convex, React and TanStack AI
 (`@tanstack/ai` and `@tanstack/ai-client`) are optional peers, needed only by
 the entry points that use them.
 
-| Entry point                         | What                                                              |
-| ----------------------------------- | ----------------------------------------------------------------- |
-| `@usehercules/agents/convex.config` | The `herculesAgents` Convex component                             |
-| `@usehercules/agents/convex`        | `HerculesAgents`, and `defineTools`, `tool`, `ToolError`          |
-| `@usehercules/agents/tanstack`      | `herculesConnection` and `useThreadSync`, for TanStack AI's chat  |
-| `@usehercules/agents/react`         | `useAgentThread`, a lighter chat hook with no TanStack            |
-| `@usehercules/agents`               | The API's types, and `followRun`, which reads a run's live stream |
+| Entry point                          | What                                                              |
+| ------------------------------------ | ----------------------------------------------------------------- |
+| `@usehercules/agents/convex.config`  | The `herculesAgents` Convex component                             |
+| `@usehercules/agents/convex`         | `HerculesAgents`, and `defineTools`, `tool`, `ToolError`          |
+| `@usehercules/agents/tanstack`       | `herculesConnection` and `useThreadSync`, for TanStack AI's chat  |
+| `@usehercules/agents/react`          | `useAgentThread`, a lighter chat hook with no TanStack            |
+| `@usehercules/agents/tanstack-start` | `handleMcpRoute`, to serve the tools on the app's own domain      |
+| `@usehercules/agents`                | The API's types, and `followRun`, which reads a run's live stream |
 
 ## Guides
 
@@ -1096,6 +1097,53 @@ call a Hercules agent makes for them, with `agentId` null.
   and is being turned on organization by organization. Until it is on for
   yours, a client is told where to sign in and cannot finish.
 
+#### On the app's own domain
+
+A TanStack Start app can give its users `https://my-site.xyz/mcp` instead of
+the Convex URL. The tools stay on Convex, and two routes of the app pass
+requests for them on:
+
+```ts
+// src/routes/mcp.ts
+import { createFileRoute } from "@tanstack/react-router";
+import { handleMcpRoute } from "@usehercules/agents/tanstack-start";
+
+export const Route = createFileRoute("/mcp")({
+  server: { handlers: { ANY: handleMcpRoute() } },
+});
+```
+
+```ts
+// src/routes/[.]well-known.oauth-protected-resource.mcp.ts
+import { createFileRoute } from "@tanstack/react-router";
+import { handleMcpRoute } from "@usehercules/agents/tanstack-start";
+
+export const Route = createFileRoute("/.well-known/oauth-protected-resource/mcp")({
+  server: { handlers: { ANY: handleMcpRoute() } },
+});
+```
+
+Then name the URL where the tools are declared:
+
+```ts
+export const tools = defineTools({
+  externalClients: { url: "https://my-site.xyz/mcp" },
+  tools: { ... },
+});
+```
+
+- **Give users that exact URL.** It has to be on a domain the published app is
+  served from: its Hercules subdomain or a connected custom domain. The app's
+  other domains answer at `/mcp` too, but a client cannot sign in there.
+- **The Convex URL keeps working**, for Hercules and for clients already
+  connected to it.
+- **A named server** has its name in both routes and in the URL: `/mcp/support`
+  and `/.well-known/oauth-protected-resource/mcp/support`.
+- **The routes find Convex from `VITE_CONVEX_URL`.** When that is a custom
+  domain, set `handleMcpRoute({ convexSiteUrl })` to the deployment's
+  `https://<deployment>.convex.site`.
+- **The app's cookies are not passed on**, only the client's token.
+
 ### How tokens are checked
 
 A request must carry an RS256 JWT signed by the app's Hercules Auth
@@ -1157,6 +1205,7 @@ without its timing. That timing is the package's own to tune.
 | `name`                      | `defineTools`                                                | One server, routed at `/mcp`. A named one is at `/mcp/<name>`          |
 | `audiences`                 | `defineTools`                                                | The deployment's own URLs for the server: see "How tokens are checked" |
 | `externalClients`           | `defineTools`                                                | `false`: only Hercules can call the server                             |
+| `convexSiteUrl`             | `handleMcpRoute`                                             | The `convex.site` URL that goes with `VITE_CONVEX_URL`                 |
 | `principals`                | `tool`                                                       | `["user"]`                                                             |
 | `agentOrigins`              | `tool`, when it lists `"agent"`                              | `["app"]`                                                              |
 | `pageActions`               | `herculesConnection`, `useAgentThread`                       | None: the page runs no page action                                     |
@@ -1193,13 +1242,14 @@ API and add nothing to it: what is promised is what this README says.
 - The exports of these entry points that this README documents, with their
   options, their return values and the error codes they name:
 
-  | Entry point                         | Exports                                                                                         |
-  | ----------------------------------- | ----------------------------------------------------------------------------------------------- |
-  | `@usehercules/agents/convex.config` | The `herculesAgents` component, as the default export                                           |
-  | `@usehercules/agents/convex`        | `HerculesAgents`, `runFinishedValidator`, `defineTools`, `tool`, `ToolError`                    |
-  | `@usehercules/agents/tanstack`      | `herculesConnection`, `useThreadSync`, `agentErrorCode`, `PAGE_ACTION_OUTPUT`, `PROGRESS_EVENT` |
-  | `@usehercules/agents/react`         | `useAgentThread`, `AgentError`, `RunStreamError`                                                |
-  | `@usehercules/agents`               | `followRun`, `RunStreamError`, `ToolError`                                                      |
+  | Entry point                          | Exports                                                                                         |
+  | ------------------------------------ | ----------------------------------------------------------------------------------------------- |
+  | `@usehercules/agents/convex.config`  | The `herculesAgents` component, as the default export                                           |
+  | `@usehercules/agents/convex`         | `HerculesAgents`, `runFinishedValidator`, `defineTools`, `tool`, `ToolError`                    |
+  | `@usehercules/agents/tanstack`       | `herculesConnection`, `useThreadSync`, `agentErrorCode`, `PAGE_ACTION_OUTPUT`, `PROGRESS_EVENT` |
+  | `@usehercules/agents/react`          | `useAgentThread`, `AgentError`, `RunStreamError`                                                |
+  | `@usehercules/agents/tanstack-start` | `handleMcpRoute`                                                                                |
+  | `@usehercules/agents`                | `followRun`, `RunStreamError`, `ToolError`                                                      |
 
 - The types each entry point exports, which are the types of what the
   exports above take and return:
@@ -1210,6 +1260,9 @@ API and add nothing to it: what is promised is what this README says.
   | `@usehercules/agents/tanstack` | `HerculesConnection` and `HerculesConnectionOptions`; `HerculesAgentApi`, the functions `support.api()` builds, as the connection takes them; `HerculesConvexClient`, what the connection needs of a Convex client (a `ConvexReactClient` is one); `SyncableChat`, what `useThreadSync` needs of `useChat`'s result; `HerculesMessageMetadata`, a message's `metadata.hercules`; `HerculesToolOutput`, a tool call part's `output`; `PageActionHandler` and `PageActionHandlers`; `AgentThread`  |
   | `@usehercules/agents/react`    | `UseAgentThreadOptions`, `UseAgentThreadResult` and `AgentThreadStatus`; `SendMutationArgs`, what the hook calls `send` with; `ViewMessage`, `ViewPart` and `ViewToolCallPart`, the messages it returns; `PageActionHandler`; `AgentThread`                                                                                                                                                                                                                                                      |
   | `@usehercules/agents`          | `RunStreamOptions`, `followRun`'s options; the API's own JSON: `AgentEvent`, `AgentEventType`, `EventDataByType` (each event type's `data`), `AgentEventOf` (the event of one type, as in `AgentEventOf<"message.delta">`), `Message`, `MessagePart`, `TextPart`, `ToolCallPart`, `Run`, `RunError`, `Usage`, `RunStatus`, `FinalRunStatus`, `CappedReason`, `ToolKind`, `ToolCallStatus`; and `ToolCaller`, `ToolPrincipal`, `AgentOrigin`, `ToolAnnotations`, the same types `/convex` exports |
+
+  `@usehercules/agents/tanstack-start` exports `HandleMcpRouteOptions`,
+  `handleMcpRoute`'s options.
 
   Each entry point whose types have an open set also exports `UnknownName`:
   see "Open sets".
@@ -1261,14 +1314,15 @@ So:
   and need `moduleResolution` set to `bundler`, `node16` or `nodenext`: the
   package has an `exports` map and no other way in.
 - **Runtimes.** The backend entry points run in Convex's runtime. The page's
-  run in a browser that has `fetch`, streams and `AbortController`. Under
+  run in a browser that has `fetch`, streams and `AbortController`, and
+  `/tanstack-start` in the app's server. Under
   Node, as in tests and builds, the package needs Node 22 or later, and is
   tested on Node 24.
 - **Peers.** `convex` (`^1.49.0`), `react` (`^18.0.0 || ^19.0.0`),
   `@tanstack/ai` (`^1.2.0`) and `@tanstack/ai-client` (`^1.1.0`) are optional
   peers: install the ones the entry points you import need. `/tanstack`
   needs all four, `/convex` needs `convex`, `/react` needs `react`, and
-  `@usehercules/agents` needs none. `/tanstack` is built on TanStack AI 1.x.
+  `/tanstack-start` and `@usehercules/agents` need none. `/tanstack` is built on TanStack AI 1.x.
 
 ### Naming
 

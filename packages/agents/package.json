@@ -23,6 +23,7 @@
     },
     "./react": "./dist/react.mjs",
     "./tanstack": "./dist/tanstack.mjs",
+    "./tanstack-start": "./dist/tanstack-start.mjs",
     "./package.json": "./package.json"
   },
   "author": "Hercules Team",
